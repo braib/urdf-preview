@@ -5,6 +5,7 @@ import type { Src } from './xml';
 import { ArgInfo, processXacro } from './xacro';
 import { findRoots, nodeHost, PackageIndex } from './packages';
 import { buildModel, Model } from './urdf';
+import { findRos, rosXacro } from './ros';
 
 const isRobot = (d?: vscode.TextDocument) => !!d && d.uri.scheme === 'file' && /\.(urdf|xacro)$/i.test(d.fileName);
 const READABLE = /\.(stl|dae|obj|mtl|glb|gltf|png|jpe?g|bmp|gif|webp|tga|tiff?)$/i;
@@ -56,6 +57,10 @@ class Preview {
   private watchers = new Map<string, vscode.Disposable>();
   private index = new PackageIndex([]);
   private last?: any;
+  private lastError?: any;
+  /** Turned on by the user, and only used when the built-in engine cannot read the file. */
+  private useRos = false;
+  private run = 0;
   private column: vscode.ViewColumn | undefined;
 
   constructor(private ctx: vscode.ExtensionContext, readonly file: string, private diags: vscode.DiagnosticCollection, onClose: () => void) {
@@ -77,7 +82,7 @@ class Preview {
       vscode.window.onDidChangeTextEditorSelection(e => { if (e.kind !== undefined && isRobot(e.textEditor.document)) this.cursor(e.textEditor); }),
     );
     this.panel.onDidDispose(() => {
-      clearTimeout(this.timer); this.subs.forEach(s => s.dispose()); this.watchers.forEach(s => s.dispose());
+      this.run++; clearTimeout(this.timer); this.subs.forEach(s => s.dispose()); this.watchers.forEach(s => s.dispose());
       this.clearMarks(); onClose();
     });
     this.files.add(file);
@@ -90,6 +95,7 @@ class Preview {
   private clearMarks() { for (const f of this.marked) this.diags.delete(vscode.Uri.file(f)); this.marked.clear(); }
 
   private update() {
+    const run = ++this.run;
     const extra = vscode.workspace.getConfiguration('urdfPreview').get<string[]>('packagePaths', []).map(p => p.replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
     this.index.roots = [...extra, ...(vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath)];
     const host = nodeHost([], readNow, this.index);
@@ -98,18 +104,45 @@ class Preview {
     try {
       const r = processXacro(this.file, host, this.args);
       args = r.args;
-      this.watch(r.files);
       this.model = buildModel(r.root, this.file, host, args);
+      this.watch([...r.files, ...this.model.assets]);
       this.error = undefined;
       items.push(...this.model.diags, ...r.warnings.map(w => ({ severity: 'warning', ...w })));
       this.last = { type: 'model', model: this.model };
       this.post(this.last);
     } catch (e: any) {
       this.watch([...(e.files ?? []), ...this.files]);
+      const ros = !!e.unsupported && vscode.workspace.isTrusted && !!findRos();
+      if (ros && this.useRos) { void this.updateWithRos(run, host, e.args ?? []); return; }
       const src: Src = e.src ?? { file: this.file, line: 1, endLine: 1 };
       this.error = e.message;
       items.push({ severity: 'error', message: e.message, src });
-      this.post({ type: 'error', message: e.message, src });
+      this.lastError = { type: 'error', message: e.message, src, ros };
+      this.post(this.lastError);
+    }
+    this.mark(items);
+    this.updates++;
+  }
+  private async updateWithRos(run: number, host: ReturnType<typeof nodeHost>, args: ArgInfo[]) {
+    let items: { severity: string; message: string; src: Src }[] = [];
+    try {
+      const root = await rosXacro(this.file, this.args);
+      if (run !== this.run) return;
+      this.model = buildModel(root, this.file, host, args);
+      this.model.note = 'Read with ROS xacro. Save your files to update; jumping to the code is off.';
+      // The built-in engine stopped early, so it does not know every included file.
+      const near = [...new Set([...this.files].filter(f => /\.xacro$/.test(f)).map(f => path.dirname(f)))].flatMap(d => host.list(d).filter(n => /\.(xacro|ya?ml)$/.test(n)).map(n => path.join(d, n)));
+      this.watch([...this.files, ...near, ...this.model.assets]);
+      this.error = undefined;
+      items = this.model.diags;
+      this.last = { type: 'model', model: this.model };
+      this.post(this.last);
+    } catch (e: any) {
+      if (run !== this.run) return;
+      const src: Src = { file: this.file, line: 1, endLine: 1 };
+      this.error = e.message; items = [{ severity: 'error', message: e.message, src }];
+      this.lastError = { type: 'error', message: e.message, src: undefined };
+      this.post(this.lastError);
     }
     this.mark(items);
     this.updates++;
@@ -157,7 +190,7 @@ class Preview {
         this.ready = true;
         this.post({ type: 'stored', data: this.ctx.globalState.get(`robot:${this.file}`) });
         if (this.last) this.post(this.last);
-        if (this.error) this.post({ type: 'error', message: this.error, src: undefined });
+        if (this.error) this.post(this.lastError);
         break;
       case 'readFile': {
         let data: Uint8Array | null = null;
@@ -166,6 +199,7 @@ class Preview {
         break;
       }
       case 'reveal': {
+        if (!(m.src?.line > 0)) break;
         const s: Src = m.src, pos = new vscode.Position(Math.max(0, s.line - 1), 0);
         const shown = vscode.window.visibleTextEditors.find(e => e.document.uri.fsPath === s.file);
         const ed = await vscode.window.showTextDocument(vscode.Uri.file(s.file), { viewColumn: shown?.viewColumn ?? this.column ?? vscode.ViewColumn.One, preserveFocus: true });
@@ -173,6 +207,7 @@ class Preview {
         ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
         break;
       }
+      case 'useRos': this.useRos = true; this.update(); break;
       case 'store': await this.ctx.globalState.update(`robot:${this.file}`, m.data); break;
       case 'setArg':
         if (m.value === undefined) delete this.args[m.name]; else this.args[m.name] = m.value;

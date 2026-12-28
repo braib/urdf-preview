@@ -1,0 +1,38 @@
+// Runs the built extension against a small stand-in for VS Code: mesh changes, and the ROS fallback.
+const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path'), Module = require('module');
+const watchers = [], none = () => ({ dispose() {} }), posts = []; let receive;
+const uri = p => ({ fsPath: p, path: p, scheme: 'file', toString: () => p });
+class Range { constructor(...a) { this.a = a; } }
+const vscode = {
+  Uri: { file: uri, joinPath: (u, ...p) => uri(path.join(u.fsPath, ...p)) }, Range, Position: Range, Selection: Range, RelativePattern: class { constructor(b) { this.dir = b.fsPath; } },
+  Diagnostic: class { constructor(r, m) { this.message = m; } }, DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 }, ViewColumn: { One: 1, Beside: -2 },
+  languages: { createDiagnosticCollection: () => ({ set() {}, delete() {}, dispose() {} }) }, commands: { registerCommand: none },
+  workspace: { isTrusted: true, textDocuments: [], workspaceFolders: [], getConfiguration: () => ({ get: (k, d) => k === 'delay' ? 10 : d }), onDidChangeTextDocument: none, onDidChangeConfiguration: none, asRelativePath: p => p,
+    createFileSystemWatcher: p => { const w = { dir: p.dir, onDidChange: f => { w.change = f; }, onDidCreate: f => { w.create = f; }, onDidDelete() {}, dispose() {} }; watchers.push(w); return w; } },
+  window: { activeTextEditor: undefined, onDidChangeTextEditorSelection: none, showInformationMessage() {}, createWebviewPanel: () => ({ webview: { asWebviewUri: u => u.fsPath, cspSource: '', onDidReceiveMessage: f => { receive = f; }, postMessage: m => { posts.push(m); } }, onDidDispose() {}, reveal() {} }) },
+};
+const load = Module._load; Module._load = (r, ...a) => r === 'vscode' ? vscode : load(r, ...a);
+const store = { get: (k, d) => d, update: async () => {} };
+const until = async (f, what) => { for (let i = 0; i < 200; i++) { if (f()) return; await new Promise(r => setTimeout(r, 50)); } throw new Error('timeout: ' + what); };
+(async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'urdf-ext-')), mesh = path.join(dir, 'meshes'); fs.mkdirSync(mesh); fs.mkdirSync(path.join(dir, 'urdf'));
+  try {
+    const core = require('../dist/core.js'), api = require('../dist/extension.js').activate({ subscriptions: [], extensionUri: uri(path.join(__dirname, '..')), workspaceState: store, globalState: store });
+    const f = path.join(dir, 'urdf/r.urdf'), stl = path.join(mesh, 'a.stl'), later = path.join(mesh, 'b.stl');
+    fs.writeFileSync(stl, 'old'); fs.writeFileSync(f, `<robot name="r"><link name="l">${[stl, later].map(p => `<visual><geometry><mesh filename="${p}"/></geometry></visual>`).join('')}</link></robot>`);
+    const p = await api.open(uri(f)), w = watchers.find(x => x.dir === mesh), key = () => p.model.links[0].visuals.map(v => v.geom.key);
+    assert.ok(w, 'the mesh folder is watched');
+    const k = key(); let n = p.updates; fs.writeFileSync(stl, 'new'); fs.utimesSync(stl, 1, 1); w.change(uri(stl)); await until(() => p.updates > n, 'mesh change'); assert.notEqual(key()[0], k[0], 'changed mesh is loaded again');
+    n = p.updates; fs.writeFileSync(later, 'x'); w.create(uri(later)); await until(() => p.updates > n, 'new mesh'); assert.ok(key()[1], 'a missing mesh appears once it is exported');
+    n = p.updates; w.change(uri(path.join(mesh, 'other.stl'))); await new Promise(r => setTimeout(r, 60)); assert.equal(p.updates, n, 'unrelated files are ignored');
+    // Valid Python that the preview does not support
+    const x = path.join(dir, 'urdf/r.xacro'), text = v => `<robot name="r" xmlns:xacro="http://www.ros.org/wiki/xacro"><link name="${v}"/></robot>`;
+    fs.writeFileSync(x, text("${'a b c'.split(' ', 1)[0]}")); const q = await api.open(uri(x)), ros = !!core.findRos(); await receive({ type: 'ready' });
+    const e = posts.filter(m => m.type === 'error').pop(); assert.equal(e.ros, ros); assert.equal(q.model, undefined);
+    if (ros) {
+      await receive({ type: 'useRos' }); await until(() => q.model, 'ROS xacro'); assert.equal(q.model.links[0].name, 'a'); assert.match(q.model.note, /ROS/); assert.equal(q.error, undefined);
+      n = q.updates; fs.writeFileSync(x, text('own')); q.update(); assert.equal(q.model.links[0].name, 'own'); assert.equal(q.model.note, undefined, 'back to the built-in engine as soon as it can read the file');
+    }
+    assert.equal(fs.readFileSync(f, 'utf8').length > 0, true); console.log('extension test passed'); process.exit(0);
+  } catch (e) { console.error(e); process.exit(1); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+})();

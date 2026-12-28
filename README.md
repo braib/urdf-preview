@@ -16,10 +16,11 @@ Live 3D preview of URDF and xacro robots inside VS Code. Works without ROS. It o
 
 **Settings:** `urdfPreview.delay` (ms after typing), `urdfPreview.packagePaths` (extra folders to search for ROS packages).
 
-**Limits:** no physics; SRDF, SDF and MJCF are not supported. `$(command ...)` is not run.
+**Limits:** no physics; SRDF, SDF and MJCF are not supported. `$(command ...)` is not run. Expressions support most, not all, of the Python that xacro allows; if one is not supported and ROS is installed, the error offers to read the file with the real `xacro` instead.
 
 Icons: [Lucide](https://lucide.dev) (ISC). 3D: three.js and three-mesh-bvh (MIT).
 
 ## Development
-`npm install`, `npm run build`, `npm run package` (creates the `.vsix`).
+`npm install`, `npm run build`, `npm test`, `npm run package` (creates the `.vsix`).
+`PLAYWRIGHT_DIR=<folder with playwright> npm test` also tests the 3D window in a headless browser.
 `node test/xacro.oracle.mjs <folder>` compares the xacro engine with the ROS `xacro` command.

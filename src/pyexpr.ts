@@ -3,6 +3,9 @@ export class Flt { constructor(public v: number) {} }
 export type Val = any;
 export interface Scope { has(k: string): boolean; get(k: string): Val }
 export class PyDict { constructor(public m: Map<Val, Val> = new Map()) {} }
+/** Something this evaluator cannot do, although real Python might. */
+export class Unsupported extends Error {}
+const unreadable = (near: string) => new Unsupported(`Cannot read the expression near "${near}" (a typing mistake, or Python that this preview does not support yet)`);
 export class PyTuple { constructor(public a: Val[]) {} }
 
 type Node =
@@ -10,11 +13,11 @@ type Node =
   | { k: 'bin'; op: string; l: Node; r: Node } | { k: 'un'; op: string; e: Node }
   | { k: 'bool'; op: string; l: Node; r: Node } | { k: 'cmp'; first: Node; rest: [string, Node][] }
   | { k: 'if'; c: Node; a: Node; b: Node } | { k: 'attr'; o: Node; n: string }
-  | { k: 'idx'; o: Node; i: Node } | { k: 'slice'; o: Node; a?: Node; b?: Node }
+  | { k: 'idx'; o: Node; i: Node } | { k: 'slice'; o: Node; a?: Node; b?: Node; c?: Node }
   | { k: 'call'; f: Node; args: Node[]; kw: [string, Node][] }
   | { k: 'list' | 'tuple'; e: Node[] } | { k: 'dict'; e: [Node, Node][] }
-  | { k: 'comp'; e: Node; v: string[]; it: Node; c?: Node }
-  | { k: 'lambda'; p: string[]; e: Node };
+  | { k: 'comp'; e: Node; f: { v: string[]; it: Node; c: Node[] }[] }
+  | { k: 'lambda'; p: { n: string; d?: Node }[]; e: Node };
 
 const TOK = /\s*(?:((?:\d[\d_]*\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|(\*\*|\/\/|<<|>>|[<>=!]=|[-+*\/%()\[\]{},:.<>=&|^~]))/y;
 interface Tok { t: 'num' | 'name' | 'str' | 'op' | 'end'; s: string }
@@ -25,7 +28,7 @@ function lex(s: string): Tok[] {
   while (p < s.length) {
     TOK.lastIndex = p;
     const m = TOK.exec(s);
-    if (!m) throw new Error(`invalid syntax near "${s.slice(p)}"`);
+    if (!m) throw unreadable(s.slice(p));
     p = TOK.lastIndex;
     out.push(m[1] ? { t: 'num', s: m[1] } : m[2] ? { t: 'name', s: m[2] } : m[3] ? { t: 'str', s: m[3] } : { t: 'op', s: m[4] });
   }
@@ -38,10 +41,10 @@ class Parser {
   constructor(public t: Tok[]) {}
   is(s: string) { const t = this.t[this.i]; return (t.t === 'op' || t.t === 'name') && t.s === s; }
   eat(s: string) { if (this.is(s)) { this.i++; return true; } return false; }
-  need(s: string) { if (!this.eat(s)) throw new Error(`invalid syntax: expected "${s}"`); }
+  need(s: string) { if (!this.eat(s)) throw unreadable(this.t[this.i].s || "the end"); }
   top(): Node {
     const e = this.exprList();
-    if (this.t[this.i].t !== 'end') throw new Error(`invalid syntax near "${this.t[this.i].s}"`);
+    if (this.t[this.i].t !== 'end') throw unreadable(this.t[this.i].s);
     return e;
   }
   exprList(): Node {
@@ -53,11 +56,11 @@ class Parser {
   }
   expr(): Node {
     if (this.eat('lambda')) {
-      const p: string[] = [];
+      const p: { n: string; d?: Node }[] = [];
       while (!this.is(':')) {
         const t = this.t[this.i++];
-        if (t.t !== 'name') throw new Error(`invalid syntax near "${t.s}"`);
-        p.push(t.s);
+        if (t.t !== 'name') throw unreadable(t.s);
+        p.push({ n: t.s, d: this.eat('=') ? this.expr() : undefined });
         if (!this.eat(',')) break;
       }
       this.need(':');
@@ -106,13 +109,13 @@ class Parser {
     for (;;) {
       if (this.eat('.')) {
         const t = this.t[this.i++];
-        if (t.t !== 'name') throw new Error('invalid syntax after "."');
+        if (t.t !== 'name') throw unreadable('.' + t.s);
         o = { k: 'attr', o, n: t.s };
       } else if (this.eat('[')) {
         const a = this.is(':') ? undefined : this.expr();
         if (this.eat(':')) {
-          const b = this.is(']') ? undefined : this.expr();
-          o = { k: 'slice', o, a, b };
+          const b = this.is(']') || this.is(':') ? undefined : this.expr();
+          o = { k: 'slice', o, a, b, c: this.eat(':') && !this.is(']') ? this.expr() : undefined };
         } else o = { k: 'idx', o, i: a! };
         this.need(']');
       } else if (this.eat('(')) {
@@ -128,12 +131,17 @@ class Parser {
     }
   }
   comp(e: Node): Node {
-    this.need('for');
-    const v: string[] = [];
-    do { v.push(this.t[this.i++].s); } while (this.eat(','));
-    this.need('in');
-    const it = this.or();
-    return { k: 'comp', e, v, it, c: this.eat('if') ? this.or() : undefined };
+    const f: { v: string[]; it: Node; c: Node[] }[] = [];
+    while (this.eat('for')) {
+      const v: string[] = [], paren = this.eat('(');
+      do { const t = this.t[this.i++]; if (t.t !== 'name') throw unreadable(t.s); v.push(t.s); } while (this.eat(','));
+      if (paren) this.need(')');
+      this.need('in');
+      const it = this.or(), c: Node[] = [];
+      while (this.eat('if')) c.push(this.or());
+      f.push({ v, it, c });
+    }
+    return { k: 'comp', e, f };
   }
   atom(): Node {
     const t = this.t[this.i++];
@@ -150,7 +158,7 @@ class Parser {
       if (t.s === 'True') return { k: 'lit', v: true };
       if (t.s === 'False') return { k: 'lit', v: false };
       if (t.s === 'None') return { k: 'lit', v: null };
-      if (['if', 'else', 'for', 'in', 'and', 'or', 'lambda', 'is'].includes(t.s)) throw new Error(`invalid syntax near "${t.s}"`);
+      if (['if', 'else', 'for', 'in', 'and', 'or', 'lambda', 'is'].includes(t.s)) throw unreadable(t.s);
       return { k: 'name', n: t.s };
     }
     if (t.s === '(') {
@@ -174,7 +182,7 @@ class Parser {
       this.need('}');
       return { k: 'dict', e: a };
     }
-    throw new Error(t.t === 'end' ? 'unexpected end of expression' : `invalid syntax near "${t.s}"`);
+    throw t.t === 'end' ? new Error('unexpected end of expression') : unreadable(t.s);
   }
 }
 const unq = (s: string) => s.slice(1, -1).replace(/\\(.)/g, (_, c) => ({ n: '\n', t: '\t' } as any)[c] ?? (/['"\\]/.test(c) ? c : '\\' + c));
@@ -219,8 +227,10 @@ const eq = (a: Val, b: Val): boolean => {
   if (a instanceof PyTuple && b instanceof PyTuple) return eq(a.a, b.a);
   return a === b;
 };
-const lt = (a: Val, b: Val) => {
+const lt = (a: Val, b: Val): boolean => {
   if (typeof a === 'string' && typeof b === 'string') return a < b;
+  const s = (x: Val) => Array.isArray(x) ? x : x instanceof PyTuple ? x.a : undefined, x = s(a), y = s(b);
+  if (x && y) { for (let i = 0; i < x.length && i < y.length; i++) if (!eq(x[i], y[i])) return lt(x[i], y[i]); return x.length < y.length; }
   return num(a) < num(b);
 };
 function bin(op: string, a: Val, b: Val): Val {
@@ -271,6 +281,14 @@ const index = (o: Val, i: Val): Val => {
   if (v === undefined) throw new Error('list index out of range');
   return v;
 };
+const slice = <T>(a: T[], from: Val, to: Val, by: Val): T[] => {
+  const n = a.length, st = by === null || by === undefined ? 1 : num(by), out: T[] = [];
+  if (!st) throw new Error('slice step cannot be zero');
+  const at = (v: Val, d: number) => { if (v === null || v === undefined) return d; const x = num(v) < 0 ? num(v) + n : num(v); return st > 0 ? Math.min(n, Math.max(0, x)) : Math.min(n - 1, Math.max(-1, x)); };
+  const s = at(from, st > 0 ? 0 : n - 1), e = at(to, st > 0 ? n : -1);
+  for (let i = s; st > 0 ? i < e : i > e; i += st) out.push(a[i]);
+  return out;
+};
 const STR: Record<string, (s: string, ...a: Val[]) => Val> = {
   lower: s => s.toLowerCase(), upper: s => s.toUpperCase(), strip: s => s.trim(),
   startswith: (s, p) => s.startsWith(p), endswith: (s, p) => s.endsWith(p),
@@ -280,7 +298,10 @@ const STR: Record<string, (s: string, ...a: Val[]) => Val> = {
 };
 function attr(o: Val, n: string): Val {
   if (n.startsWith('__')) throw new Error(`Use of invalid name(s): ${n}`);
-  if (typeof o === 'string' && Object.hasOwn(STR, n)) return (...a: Val[]) => STR[n](o, ...a);
+  if (typeof o === 'string' && Object.hasOwn(STR, n)) return (...a: Val[]) => {
+    if (n !== 'format' && a.length > STR[n].length - 1) throw new Unsupported(`This preview does not support ${a.length} values in .${n}() yet`);
+    return STR[n](o, ...a);
+  };
   if (o instanceof PyDict) {
     if (o.m.has(n)) return o.m.get(n);
     if (n === 'keys') return () => [...o.m.keys()];
@@ -290,10 +311,11 @@ function attr(o: Val, n: string): Val {
     throw new Error(`The dictionary has no key '${n}'`);
   }
   if (Array.isArray(o)) {
-    if (n === 'index') return (v: Val) => o.findIndex(x => eq(x, v));
+    if (n === 'index') return (v: Val) => { const i = o.findIndex(x => eq(x, v)); if (i < 0) throw new Error(`${pyStr(v, true)} is not in the list`); return i; };
     if (n === 'count') return (v: Val) => o.filter(x => eq(x, v)).length;
   }
   if (o && typeof o.get === 'function' && typeof o.has === 'function' && o.has(n)) return o.get(n);
+  if (typeof o === 'string' || Array.isArray(o)) throw new Unsupported(`This preview does not support .${n} here`);
   throw new Error(`'${n}' is not defined`);
 }
 function run(e: Node, s: Scope): Val {
@@ -328,35 +350,57 @@ function run(e: Node, s: Scope): Val {
     case 'attr': return attr(run(e.o, s), e.n);
     case 'idx': return index(run(e.o, s), run(e.i, s));
     case 'slice': {
-      const o = run(e.o, s), a = e.a && num(run(e.a, s)), b = e.b && num(run(e.b, s));
-      return typeof o === 'string' ? o.slice(a, b) : iter(o).slice(a, b);
+      const o = run(e.o, s), r = slice(iter(o), e.a && run(e.a, s), e.b && run(e.b, s), e.c && run(e.c, s));
+      return typeof o === 'string' ? r.join('') : o instanceof PyTuple ? new PyTuple(r) : r;
     }
     case 'call': {
       const f = run(e.f, s);
       if (typeof f !== 'function') throw new Error(`${pyStr(f)} is not callable`);
       const args = e.args.map(a => run(a, s));
+      if (e.kw.length && !(f as any).kw) throw new Unsupported(`This preview does not support "${e.kw[0][0]}=" here`);
       if (e.kw.length) args.push(new Kw(e.kw.map(([k, n]) => [k, run(n, s)])));
       return f(...args);
     }
-    case 'lambda': return (...a: Val[]) => {
-      if (a.length !== e.p.length || a.some(x => x instanceof Kw)) throw new Error(`lambda needs ${e.p.length} positional argument(s): ${e.p.join(', ')}`);
-      return run(e.e, { has: k => e.p.includes(k) || s.has(k), get: k => e.p.includes(k) ? a[e.p.indexOf(k)] : s.get(k) });
-    };
+    case 'lambda': {
+      const defs = e.p.map(p => p.d && run(p.d, s));
+      return takesKw((...a: Val[]) => {
+        const v = new Map<string, Val>(), kw = a[a.length - 1] instanceof Kw ? (a.pop() as Kw).kv : [];
+        if (a.length > e.p.length) throw new Error(`lambda takes ${e.p.length} value(s) but got ${a.length}`);
+        a.forEach((x, i) => v.set(e.p[i].n, x));
+        for (const [k, x] of kw) { if (v.has(k) || !e.p.some(p => p.n === k)) throw new Error(`lambda got an unexpected "${k}="`); v.set(k, x); }
+        e.p.forEach((p, i) => { if (!v.has(p.n)) { if (!p.d) throw new Error(`lambda is missing the value "${p.n}"`); v.set(p.n, defs[i]); } });
+        return run(e.e, { has: k => v.has(k) || s.has(k), get: k => v.has(k) ? v.get(k) : s.get(k) });
+      });
+    }
     case 'list': return e.e.map(x => run(x, s));
     case 'tuple': return new PyTuple(e.e.map(x => run(x, s)));
     case 'dict': return new PyDict(new Map(e.e.map(([k, v]) => [run(k, s), run(v, s)])));
     case 'comp': {
       const out: Val[] = [];
-      for (const v of iter(run(e.it, s))) {
-        const vals = e.v.length > 1 ? iter(v) : [v];
-        const inner: Scope = { has: k => e.v.includes(k) || s.has(k), get: k => e.v.includes(k) ? vals[e.v.indexOf(k)] : s.get(k) };
-        if (!e.c || truthy(run(e.c, inner))) out.push(run(e.e, inner));
-      }
+      const loop = (n: number, sc: Scope) => {
+        if (n === e.f.length) { out.push(run(e.e, sc)); return; }
+        const { v: names, it, c } = e.f[n];
+        for (const v of iter(run(it, sc))) {
+          const vals = names.length > 1 ? iter(v) : [v];
+          if (vals.length !== names.length) throw new Error(`expected ${names.length} values but got ${vals.length}`);
+          const inner: Scope = { has: k => names.includes(k) || sc.has(k), get: k => names.includes(k) ? vals[names.indexOf(k)] : sc.get(k) };
+          if (c.every(x => truthy(run(x, inner)))) loop(n + 1, inner);
+        }
+      };
+      loop(0, s);
       return out;
     }
   }
 }
 export class Kw { constructor(public kv: [string, Val][]) {} }
+/** Marks a function that understands key=value arguments. All others refuse them instead of ignoring them. */
+const takesKw = <T extends Function>(f: T): T => Object.assign(f, { kw: true });
+const options = (a: Val[], ...allowed: string[]): Record<string, Val> => {
+  if (!(a[a.length - 1] instanceof Kw)) return {};
+  const kv = (a.pop() as Kw).kv, bad = kv.find(([k]) => !allowed.includes(k));
+  if (bad) throw new Error(`unexpected "${bad[0]}="`);
+  return Object.fromEntries(kv);
+};
 
 const cache = new Map<string, Node>();
 export function evalExpr(src: string, scope: Scope): Val {
@@ -387,7 +431,11 @@ export function builtins(): Map<string, Val> {
     if (!v.trim() || isNaN(Number(v))) throw new Error(`could not convert "${v}" to a number`);
     return new Flt(Number(v));
   };
-  const pick = (d: number) => (...a: Val[]) => (a.length === 1 ? iter(a[0]) : a).reduce((x, y) => (d < 0 ? lt(y, x) : lt(x, y)) ? y : x);
+  const pick = (d: number) => takesKw((...a: Val[]) => {
+    const o = options(a, 'key', 'default'), v = a.length === 1 ? iter(a[0]) : a, key = (x: Val) => o.key ? o.key(x) : x;
+    if (!v.length) { if ('default' in o) return o.default; throw new Error('min() or max() of an empty list'); }
+    return v.reduce((x, y) => (d < 0 ? lt(key(y), key(x)) : lt(key(x), key(y))) ? y : x);
+  });
   const rnd = (x: number) => { const r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r; };
   const py: Record<string, Val> = {
     len: (v: Val) => iter(v).length, str: (v: Val = '') => pyStr(v), float: toFloat,
@@ -399,8 +447,8 @@ export function builtins(): Map<string, Val> {
     bool: (v: Val = false) => truthy(v), min: pick(-1), max: pick(1), abs: (v: Val) => v instanceof Flt ? new Flt(Math.abs(v.v)) : Math.abs(num(v)),
     round: (v: Val, n?: Val) => n === undefined ? rnd(num(v)) : v instanceof Flt ? new Flt(Number(v.v.toFixed(num(n)))) : v,
     list: (v?: Val) => v === undefined ? [] : [...iter(v)], tuple: (v?: Val) => new PyTuple(v === undefined ? [] : [...iter(v)]),
-    dict: (...a: Val[]) => new PyDict(new Map(a.flatMap(x => x instanceof Kw ? x.kv : x instanceof PyDict ? [...x.m] : iter(x).map(p => iter(p) as [Val, Val])))),
-    map: (f: Val, v: Val) => iter(v).map(x => f(x)), sum: (v: Val) => iter(v).reduce((a, b) => bin('+', a, b), 0),
+    dict: takesKw((...a: Val[]) => new PyDict(new Map(a.flatMap(x => x instanceof Kw ? x.kv : x instanceof PyDict ? [...x.m] : iter(x).map(p => iter(p) as [Val, Val]))))),
+    map: (f: Val, ...v: Val[]) => { const l = v.map(iter); return Array.from({ length: Math.min(...l.map(x => x.length)) }, (_, i) => f(...l.map(x => x[i]))); }, sum: (v: Val, from: Val = 0) => iter(v).reduce((a, b) => bin('+', a, b), from),
     range: (a: Val, b?: Val, c: Val = 1) => {
       const [s, e, st] = b === undefined ? [0, num(a), 1] : [num(a), num(b), num(c)];
       if (!st) throw new Error('range() step must not be zero');
@@ -408,8 +456,11 @@ export function builtins(): Map<string, Val> {
       if (n > 1e5) throw new Error('range() is too large');
       return Array.from({ length: n }, (_, i) => s + i * st);
     },
-    sorted: (v: Val) => [...iter(v)].sort((a, b) => lt(a, b) ? -1 : lt(b, a) ? 1 : 0), reversed: (v: Val) => [...iter(v)].reverse(),
-    enumerate: (v: Val) => iter(v).map((x, i) => new PyTuple([i, x])), zip: (...a: Val[]) => { const l = a.map(iter); return l[0].slice(0, Math.min(...l.map(x => x.length))).map((_, i) => new PyTuple(l.map(x => x[i]))); },
+    sorted: takesKw((...a: Val[]) => {
+      const o = options(a, 'key', 'reverse'), key = (x: Val) => o.key ? o.key(x) : x, d = truthy(o.reverse ?? false) ? -1 : 1;
+      return iter(a[0]).map(x => [key(x), x]).sort(([x], [y]) => lt(x, y) ? -d : lt(y, x) ? d : 0).map(x => x[1]);
+    }), reversed: (v: Val) => [...iter(v)].reverse(),
+    enumerate: (v: Val, from: Val = 0) => iter(v).map((x, i) => new PyTuple([i + num(from), x])), zip: (...a: Val[]) => { const l = a.map(iter); return l[0].slice(0, Math.min(...l.map(x => x.length))).map((_, i) => new PyTuple(l.map(x => x[i]))); },
     any: (v: Val) => iter(v).some(truthy), all: (v: Val) => iter(v).every(truthy),
   };
   return new Map<string, Val>([...math.m, ...Object.entries(py), ['math', math], ['python', new PyDict(new Map(Object.entries(py)))]]);

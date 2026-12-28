@@ -21,7 +21,7 @@ export interface Joint {
 export interface Sensor { name: string; type: string; link: string; pose: Pose; hfov?: number; aspect?: number; near?: number; far?: number; min?: number; max?: number; src: Src }
 export type Severity = 'error' | 'warning' | 'info';
 export interface Diag { severity: Severity; message: string; src: Src }
-export interface Model { name: string; file: string; root: string; links: Link[]; joints: Joint[]; sensors: Sensor[]; other: El[]; args: ArgInfo[]; diags: Diag[] }
+export interface Model { name: string; file: string; root: string; links: Link[]; joints: Joint[]; sensors: Sensor[]; other: El[]; args: ArgInfo[]; diags: Diag[]; /** Meshes and textures, including missing ones */ assets: string[]; note?: string }
 
 const TYPES = ['revolute', 'continuous', 'prismatic', 'fixed', 'floating', 'planar'];
 const kid = (e: El | undefined, t: string) => e?.children.find(c => c.tag === t);
@@ -29,7 +29,7 @@ const kids = (e: El, t: string) => e.children.filter(c => c.tag === t);
 export function* walk(e: El): Generator<El> { yield e; for (const c of e.children) yield* walk(c); }
 
 export function buildModel(robot: El, file: string, host: Host, args: ArgInfo[] = []): Model {
-  const diags: Diag[] = [];
+  const diags: Diag[] = [], assets = new Set<string>();
   const say = (severity: Severity, message: string, el: El, attr?: string) => {
     const line = attr ? el.attrLines[attr] : undefined;
     const src = line ? { ...el.src, line, endLine: line } : { ...el.src, endLine: el.src.line };
@@ -62,6 +62,7 @@ export function buildModel(robot: El, file: string, host: Host, args: ArgInfo[] 
       p = uri.replace(/^file:\/\//, '');
       if (!path.isAbsolute(p)) p = path.resolve(path.dirname(file), p);
     }
+    assets.add(p);
     if (!host.exists(p)) { say('error', `File not found: ${p}`, el, attr); return undefined; }
     return p;
   };
@@ -265,7 +266,7 @@ export function buildModel(robot: El, file: string, host: Host, args: ArgInfo[] 
       else say('warning', `<${e.tag}> uses joint "${c.attrs.name ?? ''}", which does not exist`, c, 'name');
     }
   }
-  return { name: robot.attrs.name ?? '', file, root: roots[0]?.name ?? '', links, joints: tree, sensors, other, args, diags };
+  return { name: robot.attrs.name ?? '', file, root: roots[0]?.name ?? '', links, joints: tree, sensors, other, args, diags, assets: [...assets] };
 }
 
 /** Principal moments must be positive and satisfy the triangle inequality. */

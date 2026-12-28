@@ -2,7 +2,7 @@
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { El, Src, SourceError, parseXml } from './xml';
-import { builtins, evalExpr, Flt, PyDict, pyStr, truthy, Val } from './pyexpr';
+import { builtins, evalExpr, Flt, PyDict, pyStr, truthy, Unsupported, Val } from './pyexpr';
 
 export interface Host {
   read(file: string): string;
@@ -81,6 +81,8 @@ class Processor {
   calls: Src[] = [];
   parsed = new Map<string, El>();
   count = 0;
+  /** Set when the failure is a limit of this preview, so the real xacro may do better. */
+  unsupported = false;
 
   constructor(public host: Host, public overrides: Record<string, string>) {
     for (const [k, v] of Object.entries(overrides)) this.args.set(k, v);
@@ -158,7 +160,7 @@ class Processor {
       const inner = pyStr(this.text(t.slice(d + 1, e), sym));
       if (open === '{') {
         try { out.push(evalExpr(inner, sym)); }
-        catch (x: any) { throw new Error(x.message.includes('when evaluating') ? x.message : `${x.message}, when evaluating "${inner}"`); }
+        catch (x: any) { if (x instanceof Unsupported) this.unsupported = true; throw new Error(x.message.includes('when evaluating') ? x.message : `${x.message}, when evaluating "${inner}"`); }
       } else out.push(this.ext(inner));
       p = e + 1;
     }
@@ -201,7 +203,7 @@ class Processor {
         const n = this.str(this.req(c, 'name'), sym), d = this.req(c, 'default');
         let def = '';
         if (!this.args.has(n)) this.args.set(n, def = this.str(d, sym));
-        else try { def = this.str(d, sym); } catch { def = d; }
+        else try { def = this.str(d, sym); } catch { def = d; this.unsupported = false; }
         if (!this.argInfo.some(a => a.name === n)) this.argInfo.push({ name: n, default: def, value: this.args.get(n)!, src: c.src });
         return;
       }
@@ -357,6 +359,7 @@ export function processXacro(file: string, host: Host, args: Record<string, stri
     // Let callers keep watching the files involved, so fixing any of them refreshes the preview.
     e.files = [...new Set(p.files)];
     e.args = p.argInfo;
+    e.unsupported = p.unsupported;
     throw e;
   }
 }

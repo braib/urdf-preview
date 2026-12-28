@@ -5,6 +5,7 @@ import { changes } from './diff';
 import { Icon, icon } from './icons';
 import { ColorMode, dofs, equivalentSize, Layer, pairKey, ramp, Viewer } from './viewer';
 
+declare const __VERSION__: string;
 declare function acquireVsCodeApi(): { postMessage(m: any): void; getState(): any; setState(s: any): void };
 const vscode = acquireVsCodeApi();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -103,7 +104,7 @@ function footer() {
   if (viewer.before) f.append(item('Changes since comparing started', 'checks', icon('compare'), plural(changes(viewer.before, model).length, 'change')));
   f.append(h('span', { className: 'gap' }));
   if (selected) f.append(h('span', { className: 'stat' }, selected.name));
-  f.append(h('span', { className: 'stat' }, plural(model.links.length, 'link')), h('span', { className: 'stat' }, plural(model.joints.length, 'joint')), h('span', { className: 'stat' }, `${fmt(viewer.totals().mass, 3)} kg`));
+  f.append(h('span', { className: 'stat' }, plural(model.links.length, 'link')), h('span', { className: 'stat' }, plural(model.joints.length, 'joint')), h('span', { className: 'stat' }, `${fmt(viewer.totals().mass, 3)} kg`), h('span', { className: 'stat dim', title: 'Version of this preview' }, `v${__VERSION__}`));
 }
 
 // ---- panel ----
@@ -323,14 +324,15 @@ const pickLink = (n: string) => pick('link', n), pickJoint = (n: string) => pick
 viewer.onPick = n => { if (n) pickLink(n); else { selected = undefined; viewer.select(); panel(); } };
 viewer.onLoaded = () => { status(); legend(); panel(); };
 
-let error: { message: string; src?: Src } | undefined;
+let error: { message: string; src?: Src; ros?: boolean } | undefined;
 function status() {
   const s = $('status'); s.textContent = ''; s.className = '';
   if (error) {
     s.className = 'error';
-    s.append(icon('error'), h('span', {}, h('b', {}, model ? 'Showing the last working version. ' : 'Cannot show this file. '), error.message, error.src ? h('a', { onclick: () => reveal(error!.src!) }, ` ${error.src.file.split('/').pop()}:${error.src.line}`) : ''));
+    s.append(icon('error'), h('span', {}, h('b', {}, model ? 'Showing the last working version. ' : 'Cannot show this file. '), error.message, error.src ? h('a', { onclick: () => reveal(error!.src!) }, ` ${error.src.file.split('/').pop()}:${error.src.line}`) : '', error.ros ? h('a', { title: 'Runs the xacro program of your ROS installation on this file', onclick: () => vscode.postMessage({ type: 'useRos' }) }, ' Try with ROS xacro') : ''));
   } else if (viewer.pending) s.append('Loading meshes…');
   else if (viewer.failed.length) { s.className = 'warn'; s.append(icon('warning'), h('span', {}, `${plural(viewer.failed.length, 'mesh').replace('meshs', 'meshes')} could not be loaded. `, h('a', { onclick: () => openTab('checks') }, 'Show details'))); }
+  else if (model?.note) s.append(icon('info'), h('span', {}, model.note));
   s.hidden = !s.textContent;
 }
 

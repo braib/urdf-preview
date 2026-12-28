@@ -1,0 +1,1 @@
+wheels: {radius: 0.1, names: [left, right], angle: !degrees 90}

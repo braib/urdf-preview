@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<!-- Every xacro feature, compared with ROS by test/xacro.oracle.mjs -->
+<robot name="features" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="side" default="left"/> <xacro:arg name="n" default="3"/> <xacro:arg name="flag" default="true"/>
+  <xacro:property name="cfg" value="${xacro.load_yaml('config.yaml')}"/>
+  <xacro:property name="lazy" value="${later * 2}"/> <xacro:property name="later" value="1.5"/>
+  <xacro:property name="orig"><origin xyz="0 0 ${later}"/><extra a="1"/></xacro:property>
+  <xacro:property name="later" default="99"/>
+  <xacro:include filename="part.xacro" ns="p"/>
+  <xacro:include filename="missing.xacro" optional="true"/>
+  <xacro:p.pin n="a"/>
+  <xacro:macro name="wheel" params="name r:=0.1 *pose **more suffix:='_w x' later:=^ zed:=^|7"><link name="${name}${suffix}" r="${r}" l="${later}" z="${zed}"><xacro:insert_block name="pose"/><xacro:insert_block name="more"/><xacro:insert_block name="orig"/></link>
+    <xacro:property name="out" value="${name}!" scope="parent"/> <xacro:property name="glob" value="${r*2}" scope="global"/></xacro:macro>
+  <xacro:wheel name="$(arg side)" r="${cfg['wheels']['radius']*3}"><origin xyz="${later} 0 0"/><more><a/><b c="${2**3}"/></more></xacro:wheel>
+  <t out="${out}" glob="${glob}" ang="${cfg.wheels.angle}" names="${cfg.wheels.names[1]}" lazy="${lazy}"/>
+  <xacro:macro name="loop" params="i"><xacro:if value="${i > 0}"><item name="i${i}" x="${i/2}" y="${i//2}" m="${-i % 4}"/><xacro:loop i="${i-1}"/></xacro:if></xacro:macro>
+  <xacro:loop i="$(arg n)"/>
+  <xacro:call macro="loop" i="1"/>
+  <xacro:if value="$(arg flag)"><yes/></xacro:if><xacro:unless value="$(arg flag)"><no/></xacro:unless>
+  <xacro:if value="${'$(arg side)' == 'left' and not (1 &gt; 2)}"><cmp/></xacro:if>
+  <xacro:element xacro:name="${'dyn' + 'amic'}" k="v"><xacro:attribute name="added" value="${pi/2}"/></xacro:element>
+  <m a="${sin(radians(30))}" b="${math.atan2(1,2)}" c="${1e-7}" d="${10**20}" e="${1e22}" f="${0.1+0.2}" g="${-3//2}" h="${7 % 3.5}" i="${round(2.5)}" j="${max(1, 2.0, 0)}" k="$${raw}" l="$$ x $" n="${True}" o="${None}" p="${[1, 2.0, 'x']}" q="${len('abc')}" r="${1 if later &lt; 2 else 0}" s="${'%.3f' % pi}" u="${[x*2 for x in range(3)]}" v="${1_0}" w="${(1,2)[0]}" x="${-2**2}" y="${2**-1}" z="${1 &lt; 2 &lt; 3}"/>
+  <e x="$(eval 1+2)" z="$(optenv NOPE_X dflt)"/>
+  <xacro:property name="mirror" value="${lambda xyz, r: xyz.split()[0] + ' ' + str(float(xyz.split()[1]) * r) + ' ' + xyz.split()[2]}"/>
+  <lam a="${mirror('1 0.25 3', -1)}" b="${(lambda: 7)()}" c="${list(map(lambda x: x * later, [1, 2]))}" d="${(lambda x: 1 if x > 0 else -1)(-5)}" e="${(lambda a: lambda b: a - b)(5)(3)}"/>
+  <mu1>${later * 2}</mu1>
+</robot>

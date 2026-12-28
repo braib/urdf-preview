@@ -1,0 +1,106 @@
+{
+  "name": "urdf-xacro-preview",
+  "version": "0.2.1",
+  "private": true,
+  "devDependencies": {
+    "@types/node": "^18.19.130",
+    "@types/three": "^0.188.0",
+    "@types/vscode": "1.90",
+    "@vscode/vsce": "2.32",
+    "esbuild": "^0.28.2",
+    "lucide-static": "^1.96.0",
+    "three": "^0.188.0",
+    "three-mesh-bvh": "^0.10.1",
+    "typescript": "^5.9.3",
+    "yaml": "^2.9.1"
+  },
+  "displayName": "URDF / Xacro Preview",
+  "description": "Live 3D preview for URDF and xacro robots. Works without ROS.",
+  "publisher": "local",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "icon": "media/icon.png",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "xml",
+        "extensions": [
+          ".urdf",
+          ".xacro"
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "urdfPreview.open",
+        "title": "Open Robot Preview",
+        "category": "URDF",
+        "icon": "$(open-preview)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "urdfPreview.open",
+        "key": "ctrl+alt+u",
+        "mac": "cmd+alt+u",
+        "when": "editorTextFocus && resourceExtname =~ /\\.(urdf|xacro)$/"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "urdfPreview.open",
+          "group": "navigation",
+          "when": "resourceExtname =~ /\\.(urdf|xacro)$/"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "urdfPreview.open",
+          "group": "navigation",
+          "when": "resourceExtname =~ /\\.(urdf|xacro)$/"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "urdfPreview.open",
+          "when": "resourceExtname =~ /\\.(urdf|xacro)$/"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "URDF Preview",
+      "properties": {
+        "urdfPreview.delay": {
+          "type": "number",
+          "default": 250,
+          "minimum": 0,
+          "description": "Milliseconds to wait after typing before the preview updates."
+        },
+        "urdfPreview.packagePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra folders to search for ROS packages (package:// and $(find ...)). The workspace and the source folder around the file are always searched."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc && node build.mjs",
+    "package": "tsc && node build.mjs --minify && vsce package --no-dependencies --allow-missing-repository --skip-license"
+  },
+  "overrides": {
+    "undici": "6.21.0"
+  }
+}

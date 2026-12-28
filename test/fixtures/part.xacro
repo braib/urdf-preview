@@ -1,0 +1,4 @@
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:property name="depth" value="0.25"/>
+  <xacro:macro name="pin" params="n"><link name="pin_${n}_${depth}"/></xacro:macro>
+</robot>

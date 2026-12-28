@@ -1,0 +1,30 @@
+// Runs the real webview in a headless browser. Usage: node test/view.mjs <playwright dir> <out dir> <robot> [name:=value ...]
+import fs from 'fs'; import path from 'path'; import { createRequire } from 'module'; import core from '../dist/core.js';
+const [, , pw, out, robot, ...rest] = process.argv, args = Object.fromEntries(rest.map(a => a.split(':=')));
+const { chromium } = createRequire(path.join(pw, 'x.js'))('playwright');
+const host = core.nodeHost([]), r = core.processXacro(robot, host, args), model = core.buildModel(r.root, robot, host, r.args);
+// The real VS Code colours: Dark Modern is the CSS default, Light Modern is listed here.
+const light = { foreground: '#3b3b3b', 'editor-background': '#fff', descriptionForeground: '#3b3b3bb3', 'panel-border': '#e5e5e5', 'sideBar-background': '#f8f8f8', 'sideBar-foreground': '#3b3b3b', 'sideBarSectionHeader-foreground': '#3b3b3b', 'editorGroupHeader-tabsBackground': '#f8f8f8', 'icon-foreground': '#3b3b3b', 'input-background': '#fff', 'input-foreground': '#3b3b3b', 'input-border': '#cecece', 'dropdown-background': '#fff', 'dropdown-foreground': '#3b3b3b', 'dropdown-border': '#cecece', 'inputOption-activeBackground': '#bed6ed', 'inputOption-activeForeground': '#000', 'inputOption-activeBorder': '#005fb8', 'button-background': '#005fb8', 'button-secondaryBackground': '#e5e5e5', 'button-secondaryForeground': '#3b3b3b', 'button-secondaryHoverBackground': '#ccc', 'textLink-foreground': '#005fb8', 'panelTitle-activeForeground': '#3b3b3b', 'panelTitle-inactiveForeground': '#3b3b3bb3', 'panelTitle-activeBorder': '#005fb8', 'statusBar-background': '#f8f8f8', 'statusBar-foreground': '#3b3b3b', 'editorWidget-background': '#f8f8f8', 'editorWidget-foreground': '#3b3b3b', 'list-hoverBackground': '#f2f2f2', 'badge-background': '#ccc', 'badge-foreground': '#3b3b3b', focusBorder: '#005fb8', 'tree-indentGuidesStroke': '#a9a9a9' };
+const theme = process.env.THEME === 'light' ? `:root{${Object.entries(light).map(([k, v]) => `--vscode-${k}:${v}`).join(';')}}` : '';
+const b = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const page = await b.newPage({ viewport: { width: +(process.env.W ?? 1200), height: 760 } }), log = [], posts = [];
+page.on('console', m => { if (!/GPU stall|GL Driver/.test(m.text())) log.push(m.type() + ': ' + m.text()); }); page.on('pageerror', e => log.push('PAGEERROR ' + e.stack));
+await page.exposeFunction('hostRead', p => { try { return fs.readFileSync(p).toString('base64'); } catch { return null; } });
+await page.exposeFunction('hostPost', m => { posts.push(m); });
+await page.setContent(`<html><head><style>${theme}${fs.readFileSync('media/style.css')}</style></head><body>${fs.readFileSync('media/body.html')}</body></html>`);
+await page.evaluate(() => { window.acquireVsCodeApi = () => ({ getState: () => undefined, setState() {}, postMessage: async m => { if (m.type !== 'readFile') return window.hostPost(m); const s = await window.hostRead(m.path); window.postMessage({ type: 'file', id: m.id, data: s && Uint8Array.from(atob(s), c => c.charCodeAt(0)) }); } }); });
+await page.addScriptTag({ path: 'dist/webview.js' });
+const send = m => page.evaluate(m => window.postMessage(m), m);
+const settle = async () => { await page.waitForTimeout(150); await page.waitForFunction(() => viewer.pending === 0, null, { timeout: 45000 }); await page.waitForTimeout(150); };
+export const ctx = { page, send, settle, model, log, posts, out, robot, args, host, core, name: path.basename(robot).split('.')[0], shot: n => page.screenshot({ path: path.join(out, `${path.basename(robot).split('.')[0]}-${n}.png`) }), btn: t => page.click(`#bar [aria-label="${t}"]`), tab: t => page.click(`#tabs button:has-text("${t}")`) };
+await send({ type: 'model', model }); await settle();
+await ctx.shot('plain');
+await ctx.btn('Visual'); await ctx.btn('Collision'); await ctx.shot('collision'); await ctx.btn('Collision'); await ctx.btn('Visual');
+for (const t of ['Inertia', 'Mass / COM', 'Joints']) await ctx.btn(t);
+await page.evaluate(() => { const l = viewer.model.links.find(l => l.inertial && l.visuals.length) ?? viewer.model.links[0]; viewer.onPick(l.name); });
+await ctx.shot('physics');
+for (const t of ['Inertia', 'Mass / COM', 'Joints', 'Frames', 'Names', 'Sensors']) await ctx.btn(t);
+await page.selectOption('#bar select[title^="Colour"]', 'damping'); await ctx.tab('Robot'); await ctx.shot('frames');
+console.log(ctx.name, JSON.stringify(await page.evaluate(() => ({ meshes: [...viewer.links.values()].reduce((a, n) => a + n.meshes.length, 0), failed: viewer.failed, size: viewer.size, mass: viewer.totals().mass }))), 'log:', log.slice(0, 5));
+if (process.env.SCENARIO) await (await import(path.resolve(process.env.SCENARIO))).default(ctx);
+await b.close();

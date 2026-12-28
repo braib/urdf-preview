@@ -1,0 +1,9 @@
+<robot name="collide">
+  <link name="base"><collision><geometry><box size="1 1 1"/></geometry></collision><visual><geometry><box size="1 1 1"/></geometry></visual></link>
+  <link name="arm"><collision><origin xyz="0 0 1"/><geometry><box size="0.2 0.2 1"/></geometry></collision></link>
+  <link name="hand"><collision><geometry><sphere radius="0.2"/></geometry></collision><visual><geometry><sphere radius="0.2"/></geometry></visual></link>
+  <link name="cover"><collision><geometry><box size="0.1 0.1 0.1"/></geometry></collision></link>
+  <joint name="j1" type="fixed"><parent link="base"/><child link="cover"/><origin xyz="0 0 -0.35"/></joint>
+  <joint name="j2" type="revolute"><parent link="base"/><child link="arm"/><origin xyz="0 0 0.5"/><axis xyz="0 1 0"/><limit lower="-3" upper="3" effort="1" velocity="1"/></joint>
+  <joint name="slide" type="prismatic"><parent link="arm"/><child link="hand"/><origin xyz="0 0 2"/><axis xyz="0 0 1"/><limit lower="-3" upper="1" effort="1" velocity="1"/></joint>
+</robot>

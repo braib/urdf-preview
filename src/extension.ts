@@ -6,6 +6,8 @@ import { ArgInfo, processXacro } from './xacro';
 import { findRoots, nodeHost, PackageIndex } from './packages';
 import { buildModel, Model } from './urdf';
 import { findRos, rosXacro } from './ros';
+import { planInertia } from './fix';
+import type { Tensor } from './inertia';
 
 const isRobot = (d?: vscode.TextDocument) => !!d && d.uri.scheme === 'file' && /\.(urdf|xacro)$/i.test(d.fileName);
 const READABLE = /\.(stl|dae|obj|mtl|glb|gltf|png|jpe?g|bmp|gif|webp|tga|tiff?)$/i;
@@ -173,6 +175,30 @@ class Preview {
       this.watchers.set(d, w);
     }
   }
+  /** The only place that changes the user's code. Runs when "Fix inertia in code" is pressed. Files stay unsaved, so the change can be undone. */
+  private async fixInertia(link: string, targets: Record<string, Tensor>) {
+    const answer = (ok: boolean, text: string) => this.post({ type: 'fixed', link, ok, text });
+    try {
+      const plan = () => planInertia(this.file, nodeHost([], readNow, this.index), this.args, link, targets);
+      let p = plan();
+      if ('edits' in p) {
+        // Open the files first and plan again, so the positions belong to exactly what the editor holds.
+        for (const f of new Set(p.edits.map(e => e.file))) await vscode.workspace.openTextDocument(vscode.Uri.file(f));
+        p = plan();
+      }
+      if ('problem' in p) return answer(false, `Nothing was changed: ${p.problem}.`);
+      const edit = new vscode.WorkspaceEdit();
+      for (const e of p.edits) {
+        const d = vscode.workspace.textDocuments.find(x => x.uri.fsPath === e.file);
+        if (!d) return answer(false, `Nothing was changed: ${path.basename(e.file)} could not be opened.`);
+        edit.replace(d.uri, new vscode.Range(d.positionAt(e.start), d.positionAt(e.end)), e.text);
+      }
+      if (!await vscode.workspace.applyEdit(edit)) return answer(false, 'Nothing was changed: VS Code refused the edit.');
+      const at = [...new Set(p.edits.map(e => `${path.basename(e.file)}:${e.line}`))].join(', ');
+      answer(true, `Changed ${at}.${p.also.length ? ` This also updates ${p.also.join(', ')}, which use the same code.` : ''} Not saved yet: press Ctrl+Z in that file to undo, or save to keep it.`);
+      await this.receive({ type: 'reveal', src: { file: p.edits[0].file, line: p.edits[0].line, endLine: p.edits[0].line } });
+    } catch (e: any) { answer(false, `Nothing was changed: ${e.message}`); }
+  }
   private post(m: any) { if (this.ready) this.panel.webview.postMessage(m); }
 
   /** Highlight whatever the cursor is in: directly, or through the macro call that made it. */
@@ -207,6 +233,7 @@ class Preview {
         ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
         break;
       }
+      case 'fixInertia': await this.fixInertia(String(m.link), m.targets ?? {}); break;
       case 'useRos': this.useRos = true; this.update(); break;
       case 'store': await this.ctx.globalState.update(`robot:${this.file}`, m.data); break;
       case 'setArg':

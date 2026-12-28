@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { El, Src } from '../xml';
 import type { Diag, Joint, Model } from '../urdf';
+import { KEYS as TERMS } from '../inertia';
 import { changes } from './diff';
 import { Icon, icon } from './icons';
 import { ColorMode, dofs, equivalentSize, Layer, pairKey, ramp, Viewer } from './viewer';
@@ -100,6 +101,8 @@ function footer() {
   const e = model.diags.filter(d => d.severity === 'error').length, w = model.diags.filter(d => d.severity === 'warning').length;
   const item = (title: string, t: string, ...k: Kid[]) => h('button', { className: 'stat', title, onclick: () => openTab(t) }, ...k);
   f.append(item('Robot details', 'robot', model.name || 'Unnamed robot'), item('Problems in this robot', 'checks', icon('error'), String(e), icon('warning'), String(w)));
+  const odds = model.links.filter(l => odd(l.name)).length;
+  if (odds) f.append(item(`${plural(odds, 'link')}: inertia does not match mass and volume. Shown with a star in the tree.`, 'tree', star(), String(odds)));
   if (viewer.checking) { const n = viewer.hits.length; const b = item('Self-collision', 'checks', icon(n ? 'collide' : 'check'), n ? plural(n, 'collision') : 'No collisions'); if (n) b.classList.add('alert'); f.append(b); }
   if (viewer.before) f.append(item('Changes since comparing started', 'checks', icon('compare'), plural(changes(viewer.before, model).length, 'change')));
   f.append(h('span', { className: 'gap' }));
@@ -240,7 +243,31 @@ function inspectTab(p: HTMLElement, m: Model) {
       if (j.soft) f.push(fact('Soft limits', `${show(j, 0, j.soft.lower)} to ${show(j, 0, j.soft.upper)}`));
     }
   }
-  p.append(section('Summary', undefined, ...f), section('All values', undefined, xmlView(it.el), ...it.extra.map(e => xmlView(e))));
+  const check = l && inertiaSection(m, l.name);
+  p.append(section('Summary', undefined, ...f), ...(check ? [check] : []), section('All values', undefined, xmlView(it.el), ...it.extra.map(e => xmlView(e))));
+}
+const odd = (l: string) => !!viewer.inertiaCheck(l)?.bad;
+const star = () => h('span', { className: 'star', title: 'Inertia does not match the mass and volume of the shape' }, '★');
+let fixed: { link: string; ok: boolean; text: string } | undefined;
+/** Hint only. The code changes when the user presses Fix, and never otherwise. */
+function inertiaSection(m: Model, name: string): HTMLElement | undefined {
+  const c = viewer.inertiaCheck(name), i = m.links.find(l => l.name === name)?.inertial;
+  if (!i || !c) return undefined;
+  const msg = fixed?.link === name && h('div', { className: 'diag' }, icon(fixed.ok ? 'check' : 'warning'), h('span', {}, fixed.text));
+  if (!c.want) return section('Inertia check', undefined, note(`Not checked: ${c.why}.`), ...(msg ? [msg] : []));
+  const w = c.want, num = (x: number) => String(+x.toPrecision(4)), tiny = 1e-6 * Math.max(w.ixx, w.iyy, w.izz);
+  const kids: Kid[] = [c.bad ? h('p', { className: 'verdict' }, star(), ` Does not match its mass and volume (${fmt(c.diff! * 100, 0)}% off)`) : h('p', { className: 'verdict' }, icon('check'), ' Matches its mass and volume'),
+    fact('Volume', `${fmt(c.volume! * 1e6, 2)} cm³`), fact('Average density', `${fmt(i.mass / c.volume!, 0)} kg/m³`)];
+  if (c.comOff) kids.push(note(`The centre of mass in your code is ${fmt(c.comOff * 1000, 1)} mm away from the centre of the shape, so the weight is not spread evenly and the calculated values are probably not right for this part.`));
+  if (c.bad) {
+    kids.push(h('div', { className: 'cmp' }, ...['', 'In your code', 'Calculated'].map(t => h('span', { className: 'dim' }, t)), ...TERMS.flatMap(k => [h('span', { className: 'dim' }, k), h('span', {}, num(i.I[k])), h('span', {}, Math.abs(w[k]) < tiny ? '0' : num(w[k]))])),
+      note(`Calculated for one solid material.${c.shapes! > 1 ? ' Shapes that overlap are counted twice.' : ''} Keep your values if they come from CAD, or if there is a motor or battery inside.`));
+    if (!m.note) kids.push(h('button', { className: 'primary', title: 'Writes the calculated inertia into your code', onclick: () => {
+      const targets = Object.fromEntries(m.links.flatMap(l => { const t = viewer.inertiaCheck(l.name)?.want; return t ? [[l.name, t]] : []; }));
+      vscode.postMessage({ type: 'fixInertia', link: name, targets });
+    } }, 'Fix inertia in code'));
+  }
+  return section('Inertia check', undefined, ...kids, msg);
 }
 function treeTab(p: HTMLElement, m: Model) {
   const kids = new Map<string, Joint[]>();
@@ -249,7 +276,7 @@ function treeTab(p: HTMLElement, m: Model) {
   const is = (k: string, n: string) => selected?.kind === k && selected.name === n ? ' sel' : '';
   const node = (l: string, via?: Joint): HTMLElement => {
     const js = kids.get(l) ?? [];
-    const line = [h('button', { className: 'name' + is('link', l), onclick: (e: Event) => { e.preventDefault(); pickLink(l); } }, l), via && h('button', { className: 'type' + is('joint', via.name), title: `Joint ${via.name}`, onclick: (e: Event) => { e.preventDefault(); pickJoint(via.name); } }, via.type)];
+    const line = [h('button', { className: 'name' + is('link', l), onclick: (e: Event) => { e.preventDefault(); pickLink(l); } }, l), odd(l) && star(), via && h('button', { className: 'type' + is('joint', via.name), title: `Joint ${via.name}`, onclick: (e: Event) => { e.preventDefault(); pickJoint(via.name); } }, via.type)];
     return js.length ? h('details', { open: true }, h('summary', {}, ...line), h('div', { className: 'in' }, ...js.map(j => node(j.child, j)))) : h('div', { className: 'leaf' }, ...line);
   };
   for (const l of m.links) if (!childs.has(l.name)) box.append(node(l.name));
@@ -313,6 +340,7 @@ function robotTab(p: HTMLElement, m: Model) {
 }
 
 function pick(kind: 'link' | 'joint', n: string) {
+  if (selected?.name !== n) fixed = undefined;
   selected = { kind, name: n };
   const j = kind === 'joint' ? model?.joints.find(x => x.name === n) : undefined, src = j?.el.src ?? model?.links.find(x => x.name === n)?.el.src;
   viewer.select(kind === 'joint' ? j?.child : n);
@@ -340,6 +368,7 @@ window.addEventListener('message', e => {
   const m = e.data;
   if (m.type === 'file') { waiting.get(m.id)?.(m.data ? toBuffer(m.data) : null); waiting.delete(m.id); }
   else if (m.type === 'stored') { store = { poses: m.data?.poses ?? [], ignored: m.data?.ignored ?? [] }; viewer.ignored = new Set(store.ignored); viewer.queueCheck(); panel(); }
+  else if (m.type === 'fixed') { fixed = m; panel(); }
   else if (m.type === 'model') {
     model = m.model as Model; error = undefined;
     viewer.setModel(model); status(); legend(); clearTimeout(timer);

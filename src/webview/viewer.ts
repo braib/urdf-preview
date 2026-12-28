@@ -8,6 +8,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js';
 import { MeshBVH } from 'three-mesh-bvh';
+import { combine, inertiaOf, meshSolid, mismatch, primitiveSolid, Solid, Tensor, TOLERANCE, transform } from '../inertia';
 import type { Geom, Inertial, Joint, Link, Mat, Model, Pose, Shape } from '../urdf';
 
 export type Layer = 'visual' | 'collision' | 'com' | 'inertia' | 'frames' | 'axes' | 'labels' | 'sensors' | 'grid';
@@ -408,6 +409,31 @@ export class Viewer {
     }
     return { mass: m, com: m ? c.divideScalar(m) : undefined };
   }
+  private meshSolids = new WeakMap<THREE.BufferGeometry, { s?: Solid }>();
+  private checks = new WeakMap<Link, InertiaCheck>();
+  /** Compares the inertia in the code with a solid body of the same shape and mass. */
+  inertiaCheck(link: string): InertiaCheck | undefined {
+    const n = this.links.get(link), i = n?.l.inertial;
+    if (!n || !i || this.pending) return undefined;
+    const old = this.checks.get(n.l); if (old) return old;
+    const layer = n.l.visuals.length ? 'visual' : 'collision', shapes = n.l.visuals.length ? n.l.visuals : n.l.collisions;
+    const done = (c: InertiaCheck) => { this.checks.set(n.l, c); return c; }, skip = (why: string) => done({ why });
+    if (!shapes.length) return skip('this link has no shape');
+    if (!(i.mass > 0)) return skip('the mass is not greater than zero');
+    if (n.layers[layer].children.length < shapes.length) return skip('not every shape could be loaded');
+    const parts: Solid[] = shapes.flatMap(s => s.geom.type === 'mesh' ? [] : primitiveSolid(s.geom, s.origin) ?? []), toLink = n.g.matrixWorld.clone().invert();
+    for (const m of n.meshes) if (m.userData.layer === layer && m.geometry.userData.shared) {
+      let c = this.meshSolids.get(m.geometry);
+      if (!c) { const a = m.geometry.attributes.position, x = m.geometry.index, raw = (a as any).isInterleavedBufferAttribute || a.normalized ? undefined : a.array; this.meshSolids.set(m.geometry, c = { s: meshSolid(raw ? (v, k) => raw[v * 3 + k] : (v, k) => a.getComponent(v, k), x ? x.count : a.count, x?.array) }); }
+      if (!c.s) return skip('the volume of the mesh cannot be calculated');
+      if (c.s.open) return skip('the mesh has holes, so its volume is not reliable');
+      parts.push(transform(c.s, toLink.clone().multiply(m.matrixWorld).elements));
+    }
+    const s = combine(parts);
+    if (!s) return skip('the volume cannot be calculated');
+    const want = inertiaOf(s, i.mass, i.origin.rpy), size = Math.cbrt(s.volume), off = Math.hypot(...s.com.map((x, k) => x - i.origin.xyz[k])), diff = mismatch(i.I, want);
+    return done({ want, volume: s.volume, diff, bad: diff > TOLERANCE, comOff: off > 0.1 * size ? off : undefined, shapes: shapes.length });
+  }
   updateTotal() {
     this.free(this.total);
     const { com } = this.totals();
@@ -494,6 +520,7 @@ export class Viewer {
   }
 }
 
+export interface InertiaCheck { why?: string; want?: Tensor; volume?: number; diff?: number; bad?: boolean; comOff?: number; shapes?: number }
 export const pairKey = (a: string, b: string) => a < b ? `${a}|${b}` : `${b}|${a}`;
 const looks = (l: Link) => JSON.stringify(l.visuals.map(v => [v.origin, v.geom, v.mat?.color, v.mat?.texture]));
 function moveJoint(motion: THREE.Object3D, j: Joint, v: number, q: number[]) {

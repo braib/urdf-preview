@@ -11,7 +11,7 @@ export interface Host {
   findPackage(name: string, from: string): string | undefined;
 }
 export interface ArgInfo { name: string; default: string; value: string; src: Src }
-export interface XacroResult { root: El; args: ArgInfo[]; files: string[]; warnings: { message: string; src: Src }[] }
+export interface XacroResult { root: El; args: ArgInfo[]; files: string[]; warnings: { message: string; src: Src }[]; /** The files as written, before expansion */ docs: Map<string, El> }
 
 class Table {
   vals = new Map<string, Val>();
@@ -354,7 +354,7 @@ export function processXacro(file: string, host: Host, args: Record<string, stri
   try {
     const doc = p.load(file);
     const root = p.at(doc, () => p.element(doc, new Macros(null), new Table(null, p)));
-    return { root, args: p.argInfo, files: [...new Set(p.files)], warnings: p.warnings };
+    return { root, args: p.argInfo, files: [...new Set(p.files)], warnings: p.warnings, docs: p.parsed };
   } catch (e: any) {
     // Let callers keep watching the files involved, so fixing any of them refreshes the preview.
     e.files = [...new Set(p.files)];

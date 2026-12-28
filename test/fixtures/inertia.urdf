@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- A 12 kg box of 0.3 x 0.2 x 0.4 m after its turn: ixx 0.2, iyy 0.25, izz 0.13 -->
+<robot name="inertia">
+  <link name="good"><visual><origin xyz="1 2 3" rpy="0 0 1.5707963267948966"/><geometry><mesh filename="box.stl" scale="0.001 0.001 0.001"/></geometry></visual><inertial><origin xyz="1 2 3"/><mass value="12"/><inertia ixx="0.2" ixy="0" ixz="0" iyy="0.25" iyz="0" izz="0.13"/></inertial></link>
+  <link name="wrong"><visual><origin xyz="1 2 3" rpy="0 0 1.5707963267948966"/><geometry><mesh filename="box.stl" scale="0.001 0.001 0.001"/></geometry></visual><inertial><origin xyz="1 2 3"/><mass value="12"/><inertia ixx="0.4" ixy="0" ixz="0" iyy="0.25" iyz="0" izz="0.13"/></inertial></link>
+  <link name="holes"><visual><origin xyz="1 2 3" rpy="0 0 1.5707963267948966"/><geometry><mesh filename="open_box.stl" scale="0.001 0.001 0.001"/></geometry></visual><inertial><origin xyz="1 2 3"/><mass value="12"/><inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/></inertial></link>
+  <link name="light"><visual><origin xyz="1 2 3" rpy="0 0 1.5707963267948966"/><geometry><mesh filename="box.stl" scale="0.001 0.001 0.001"/></geometry></visual></link>
+  <joint name="j_wrong" type="fixed"><parent link="good"/><child link="wrong"/></joint>
+  <joint name="j_holes" type="fixed"><parent link="good"/><child link="holes"/></joint>
+  <joint name="j_light" type="fixed"><parent link="good"/><child link="light"/></joint>
+</robot>

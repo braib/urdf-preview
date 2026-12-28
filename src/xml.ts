@@ -12,6 +12,8 @@ export interface El {
   /** Macro call sites this element was generated from, innermost first */
   via?: Src[];
 }
+/** Where the text of each attribute value starts and ends in its file. */
+export const attrSpan = new WeakMap<El, Record<string, [number, number]>>();
 export class SourceError extends Error {
   constructor(message: string, public src?: Src) { super(message); }
 }
@@ -75,7 +77,8 @@ export function parseXml(text: string, file: string): El {
     } else {
       const start = line;
       pos++;
-      const el: El = { tag: name(), attrs: {}, attrLines: {}, children: [], text: '', src: { file, line: start, endLine: start } };
+      const el: El = { tag: name(), attrs: {}, attrLines: {}, children: [], text: '', src: { file, line: start, endLine: start } }, spans: Record<string, [number, number]> = {};
+      attrSpan.set(el, spans);
       for (;;) {
         ws();
         if (pos >= text.length) fail(`Unclosed tag <${el.tag}>`, start);
@@ -93,6 +96,7 @@ export function parseXml(text: string, file: string): El {
         if (a in el.attrs) fail(`Duplicate attribute "${a}" in <${el.tag}>`);
         el.attrs[a] = decode(raw.replace(/[\r\n\t]/g, ' '));
         el.attrLines[a] = l;
+        spans[a] = [pos + 1, e];
         advance(e + 1);
       }
       if (top) top.children.push(el);

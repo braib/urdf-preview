@@ -3,13 +3,15 @@ const assert = require('assert'), fs = require('fs'), os = require('os'), path =
 const watchers = [], none = () => ({ dispose() {} }), posts = []; let receive;
 const uri = p => ({ fsPath: p, path: p, scheme: 'file', toString: () => p });
 class Range { constructor(...a) { this.a = a; } }
-const vscode = {
+const applied = [], docs = [];
+class WorkspaceEdit { list = []; replace(u, r, t) { this.list.push([u.fsPath, r.a[0], r.a[1], t]); } }
+const vscode = { WorkspaceEdit, TextEditorRevealType: {},
   Uri: { file: uri, joinPath: (u, ...p) => uri(path.join(u.fsPath, ...p)) }, Range, Position: Range, Selection: Range, RelativePattern: class { constructor(b) { this.dir = b.fsPath; } },
   Diagnostic: class { constructor(r, m) { this.message = m; } }, DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 }, ViewColumn: { One: 1, Beside: -2 },
   languages: { createDiagnosticCollection: () => ({ set() {}, delete() {}, dispose() {} }) }, commands: { registerCommand: none },
-  workspace: { isTrusted: true, textDocuments: [], workspaceFolders: [], getConfiguration: () => ({ get: (k, d) => k === 'delay' ? 10 : d }), onDidChangeTextDocument: none, onDidChangeConfiguration: none, asRelativePath: p => p,
+  workspace: { isTrusted: true, textDocuments: docs, applyEdit: async x => { applied.push(x.list); return true; }, openTextDocument: async u => { const t = fs.readFileSync(u.fsPath, 'utf8'); let d = docs.find(x => x.uri.fsPath === u.fsPath); if (!d) docs.push(d = { uri: u, getText: () => t, positionAt: i => i }); return d; }, workspaceFolders: [], getConfiguration: () => ({ get: (k, d) => k === 'delay' ? 10 : d }), onDidChangeTextDocument: none, onDidChangeConfiguration: none, asRelativePath: p => p,
     createFileSystemWatcher: p => { const w = { dir: p.dir, onDidChange: f => { w.change = f; }, onDidCreate: f => { w.create = f; }, onDidDelete() {}, dispose() {} }; watchers.push(w); return w; } },
-  window: { activeTextEditor: undefined, onDidChangeTextEditorSelection: none, showInformationMessage() {}, createWebviewPanel: () => ({ webview: { asWebviewUri: u => u.fsPath, cspSource: '', onDidReceiveMessage: f => { receive = f; }, postMessage: m => { posts.push(m); } }, onDidDispose() {}, reveal() {} }) },
+  window: { activeTextEditor: undefined, visibleTextEditors: [], showTextDocument: async () => ({ revealRange() {} }), onDidChangeTextEditorSelection: none, showInformationMessage() {}, createWebviewPanel: () => ({ webview: { asWebviewUri: u => u.fsPath, cspSource: '', onDidReceiveMessage: f => { receive = f; }, postMessage: m => { posts.push(m); } }, onDidDispose() {}, reveal() {} }) },
 };
 const load = Module._load; Module._load = (r, ...a) => r === 'vscode' ? vscode : load(r, ...a);
 const store = { get: (k, d) => d, update: async () => {} };
@@ -33,6 +35,13 @@ const until = async (f, what) => { for (let i = 0; i < 200; i++) { if (f()) retu
       await receive({ type: 'useRos' }); await until(() => q.model, 'ROS xacro'); assert.equal(q.model.links[0].name, 'a'); assert.match(q.model.note, /ROS/); assert.equal(q.error, undefined);
       n = q.updates; fs.writeFileSync(x, text('own')); q.update(); assert.equal(q.model.links[0].name, 'own'); assert.equal(q.model.note, undefined, 'back to the built-in engine as soon as it can read the file');
     }
-    assert.equal(fs.readFileSync(f, 'utf8').length > 0, true); console.log('extension test passed'); process.exit(0);
+    // Inertia: opening, editing and checking change nothing; pressing Fix asks VS Code for exactly the inertia numbers.
+    const b = path.join(dir, 'urdf/b.urdf'), code = '<robot name="b"><link name="l"><inertial><mass value="12"/><inertia ixx="9" ixy="0" ixz="0" iyy="5" iyz="0" izz="2"/></inertial></link></robot>';
+    fs.writeFileSync(b, code); await api.open(uri(b)); await receive({ type: 'ready' }); assert.equal(applied.length, 0, 'nothing changes without pressing Fix');
+    await receive({ type: 'fixInertia', link: 'l', targets: { l: { ixx: 13, ixy: 0, ixz: 0, iyy: 10, iyz: 0, izz: 5 } } });
+    assert.equal(applied.length, 1); assert.deepEqual(applied[0].map(x => [code.slice(x[1], x[2]), x[3]]), [['9', '13'], ['5', '10'], ['2', '5']]);
+    assert.equal(posts.filter(m => m.type === 'fixed').pop().ok, true); assert.equal(fs.readFileSync(b, 'utf8'), code, 'the file on disk is left alone until the user saves');
+    await receive({ type: 'fixInertia', link: 'nope', targets: {} }); assert.equal(applied.length, 1); assert.equal(posts.filter(m => m.type === 'fixed').pop().ok, false);
+    console.log('extension test passed'); process.exit(0);
   } catch (e) { console.error(e); process.exit(1); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 })();

@@ -84,3 +84,7 @@ del{color:var(--vscode-gitDecoration-deletedResourceForeground,#c74e39);text-dec
 .stat{display:flex;flex:none;align-items:center;gap:4px;padding:0 7px;font-variant-numeric:tabular-nums;white-space:nowrap}button.stat:hover{background:var(--vscode-statusBarItem-hoverBackground,#f1f1f133)}.stat .icon,.stat .icon svg{color:inherit;width:14px;height:14px}
 .stat.alert{color:var(--vscode-statusBarItem-errorForeground,#fff);background:var(--vscode-statusBarItem-errorBackground,#b91007)}
 @media(max-width:560px){body,body.noside{grid-template:35px minmax(0,1fr) minmax(0,45%) 22px/minmax(0,1fr)}body.noside{grid-template-rows:35px minmax(0,1fr) 0 22px}#split{display:none}#side{border-left:0;border-top:1px solid var(--line)}}
+
+/* inertia check */
+.star{color:var(--vscode-editorWarning-foreground,#cca700);font-size:.9em}.verdict{display:flex;gap:6px;align-items:center;margin:4px 0 6px}
+.cmp{display:grid;grid-template-columns:40px 1fr 1fr;gap:2px 10px;margin:8px 0;font-variant-numeric:tabular-nums}

@@ -4,6 +4,47 @@ Live 3D preview of URDF and xacro robots inside VS Code. Works without ROS. It o
 
 **Open it:** open a `.urdf` or `.xacro`, then press `Ctrl+Alt+U` or the preview button at the top right of the editor. If you open a fragment such as `links.xacro`, the robot that includes it is shown.
 
+## Install
+
+### Build it from a clone
+
+The `.vsix` file is not in the repository, so build it first. You need VS Code 1.90 or newer, Git, and Node.js 18 or newer with npm. ROS is not needed.
+```
+git clone -b v2 https://github.com/braib/urdf-preview.git
+cd urdf-preview
+npm ci
+npm run package
+code --install-extension urdf-xacro-preview-2.5.0.vsix --force
+```
+`EBADENGINE` warnings from `npm ci` can be ignored. The last line installs it in the Default profile; for other profiles see below.
+
+If you already have the `.vsix` file, you do not need to build: in VS Code open **Extensions**, then **⋯**, then **Install from VSIX...**
+
+### Install in one or all profiles
+
+Each VS Code profile has its own extensions, so install it in every profile where you want it. Run these in a terminal in the folder with the `.vsix` file, and change `2.5.0` to your version.
+
+**One profile** (replace `braib` with the name of your profile):
+```
+code --profile "braib" --install-extension urdf-xacro-preview-2.5.0.vsix --force
+```
+**The Default profile** (no `--profile`):
+```
+code --install-extension urdf-xacro-preview-2.5.0.vsix --force
+```
+**All profiles:** Default first, then each name in the list. Put your own profile names after `in`:
+```
+code --install-extension urdf-xacro-preview-2.5.0.vsix --force
+for p in "braib" "ollama"; do code --profile "$p" --install-extension urdf-xacro-preview-2.5.0.vsix --force; done
+```
+Then press `Ctrl+Shift+P` and choose **Developer: Reload Window** in every open window. The bottom right of the preview shows the version.
+
+- **Profile names:** `Ctrl+Shift+P`, then **Profiles: Switch Profile...** lists them.
+- **Check one profile:** `code --profile "braib" --list-extensions --show-versions`
+- **Remove from one profile:** `code --profile "braib" --uninstall-extension local.urdf-xacro-preview`
+
+## Features
+
 - **Toolbar:** visual, collision, inertia, mass/COM, joints, frames, names, sensors, grid; colour links by mass, damping, friction, effort, velocity or contact friction.
 - **Joints:** sliders with limits. **Inspect:** every value of a link or joint. **Tree:** structure. **Pose:** one link relative to another. **Checks:** problems, self-collision, compare. **Robot:** totals, xacro arguments, other tags.
 - **Saved poses** (Joints tab): store joint positions under a name. Kept by VS Code per robot, never written to your code.

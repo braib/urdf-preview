@@ -1,17 +1,18 @@
 // Runs the built extension against a small stand-in for VS Code: mesh changes, and the ROS fallback.
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path'), Module = require('module');
-const watchers = [], none = () => ({ dispose() {} }), posts = []; let receive;
+const watchers = [], none = () => ({ dispose() {} }), posts = []; let receive, shown;
 const uri = p => ({ fsPath: p, path: p, scheme: 'file', toString: () => p });
 class Range { constructor(...a) { this.a = a; } }
-const applied = [], docs = [];
+class Position extends Range { constructor(line, character) { super(line, character); this.line = line; this.character = character; } }
+const cursorMoved = [], applied = [], docs = [];
 class WorkspaceEdit { list = []; replace(u, r, t) { this.list.push([u.fsPath, r.a[0], r.a[1], t]); } }
-const vscode = { WorkspaceEdit, TextEditorRevealType: {},
-  Uri: { file: uri, joinPath: (u, ...p) => uri(path.join(u.fsPath, ...p)) }, Range, Position: Range, Selection: Range, RelativePattern: class { constructor(b) { this.dir = b.fsPath; } },
+const vscode = { WorkspaceEdit, TextEditorSelectionChangeKind: { Keyboard: 1, Mouse: 2, Command: 3 }, TextEditorRevealType: {},
+  Uri: { file: uri, joinPath: (u, ...p) => uri(path.join(u.fsPath, ...p)) }, Range, Position, Selection: Range, RelativePattern: class { constructor(b) { this.dir = b.fsPath; } },
   Diagnostic: class { constructor(r, m) { this.message = m; } }, DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 }, ViewColumn: { One: 1, Beside: -2 },
   languages: { createDiagnosticCollection: () => ({ set() {}, delete() {}, dispose() {} }) }, commands: { registerCommand: none },
   workspace: { isTrusted: true, textDocuments: docs, applyEdit: async x => { applied.push(x.list); return true; }, openTextDocument: async u => { const t = fs.readFileSync(u.fsPath, 'utf8'); let d = docs.find(x => x.uri.fsPath === u.fsPath); if (!d) docs.push(d = { uri: u, getText: () => t, positionAt: i => i }); return d; }, workspaceFolders: [], getConfiguration: () => ({ get: (k, d) => k === 'delay' ? 10 : d }), onDidChangeTextDocument: none, onDidChangeConfiguration: none, asRelativePath: p => p,
     createFileSystemWatcher: p => { const w = { dir: p.dir, onDidChange: f => { w.change = f; }, onDidCreate: f => { w.create = f; }, onDidDelete() {}, dispose() {} }; watchers.push(w); return w; } },
-  window: { activeTextEditor: undefined, visibleTextEditors: [], showTextDocument: async () => ({ revealRange() {} }), onDidChangeTextEditorSelection: none, showInformationMessage() {}, createWebviewPanel: () => ({ webview: { asWebviewUri: u => u.fsPath, cspSource: '', onDidReceiveMessage: f => { receive = f; }, postMessage: m => { posts.push(m); } }, onDidDispose() {}, reveal() {} }) },
+  window: { activeTextEditor: undefined, visibleTextEditors: [], showTextDocument: async u => shown = { document: { uri: u, languageId: 'xacro', fileName: u.fsPath }, revealRange() {} }, onDidChangeTextEditorSelection: f => { cursorMoved.push(f); return none(); }, showInformationMessage() {}, createWebviewPanel: () => ({ webview: { asWebviewUri: u => u.fsPath, cspSource: '', onDidReceiveMessage: f => { receive = f; }, postMessage: m => { posts.push(m); } }, onDidDispose() {}, reveal() {} }) },
 };
 const load = Module._load; Module._load = (r, ...a) => r === 'vscode' ? vscode : load(r, ...a);
 const store = { get: (k, d) => d, update: async () => {} };
@@ -34,6 +35,12 @@ const until = async (f, what) => { for (let i = 0; i < 200; i++) { if (f()) retu
     if (ros) {
       await receive({ type: 'useRos' }); await until(() => q.model, 'ROS xacro'); assert.equal(q.model.links[0].name, 'a'); assert.match(q.model.note, /ROS/); assert.equal(q.error, undefined);
       n = q.updates; fs.writeFileSync(x, text('own')); q.update(); assert.equal(q.model.links[0].name, 'own'); assert.equal(q.model.note, undefined, 'back to the built-in engine as soon as it can read the file');
+    }
+    // Clicking a link moves the code cursor; only the user's own moves select from the code.
+    {
+      const m = path.join(dir, 'urdf/m.urdf'); fs.writeFileSync(m, '<robot name="m">\n<link name="one"/>\n</robot>'); await api.open(uri(m)); await receive({ type: 'ready' }); const count = () => posts.filter(x => x.type === 'cursor').length, at = (line, character) => ({ line, character }), n0 = count();
+      await receive({ type: 'reveal', src: { file: m, line: 2, endLine: 2 } }); const move = (kind, p) => { const s = { active: p }; shown.selection = s; cursorMoved.forEach(f => f({ kind, textEditor: shown, selections: [s] })); };
+      move(3, at(1, 0)); assert.equal(count(), n0, 'own move'); move(2, at(1, 0)); assert.ok(count() > n0, 'mouse'); const n1 = count(); move(3, at(1, 3)); assert.ok(count() > n1, 'go to a symbol');
     }
     // Inertia: opening, editing and checking change nothing; pressing Fix asks VS Code for exactly the inertia numbers.
     const b = path.join(dir, 'urdf/b.urdf'), code = '<robot name="b"><link name="l"><inertial><mass value="12"/><inertia ixx="9" ixy="0" ixz="0" iyy="5" iyz="0" izz="2"/></inertial></link></robot>';

@@ -4,7 +4,7 @@ export default async ({ page, send, settle, model, posts, btn, tab, shot, log })
   const hits = async () => { await wait(); return page.evaluate(() => viewer.hits.map(h => [...h].sort().join('+')).sort()); };
   await page.evaluate(() => document.activeElement.blur()); await page.keyboard.press('c');
   assert.deepEqual(await hits(), [], 'neighbours and fixed parts are not reported');
-  await set('slide', -1.25); assert.deepEqual(await hits(), [], 'sphere bottom at z=1.05, base top at 0.5');
+  await set('slide', -1.25); assert.deepEqual(await hits(), ['arm+hand'], 'joined links: the hand went into the arm (z 1 to 2), it was outside at zero');
   await set('slide', -1.79); assert.deepEqual(await hits(), [], 'gap of 1 cm');            // sphere centre 0.71
   await set('slide', -1.82); assert.deepEqual(await hits(), ['base+hand'], '2 cm overlap'); // centre 0.68
   await set('slide', -2.5); assert.deepEqual(await hits(), ['base+hand'], 'completely inside is a collision too'); // centre 0, no surfaces touch base

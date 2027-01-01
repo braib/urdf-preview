@@ -18,7 +18,7 @@ function h(tag: string, props: Record<string, any> = {}, ...kids: Kid[]): HTMLEl
   return e;
 }
 const saved = vscode.getState() ?? {};
-const ui = { tab: 'joints', deg: true, base: '', tip: '', layers: {} as Partial<Record<Layer, boolean>>, inertia: 'box', color: 'none', marker: 1, side: true, width: 340, closed: [] as string[], ...saved };
+const ui = { tab: 'joints', deg: true, base: '', tip: '', layers: {} as Partial<Record<Layer, boolean>>, inertia: 'box', color: 'none', marker: 1, side: true, inside: false, width: 340, closed: [] as string[], ...saved };
 const save = () => vscode.setState(ui);
 
 // ---- file access through the extension ----
@@ -28,7 +28,7 @@ window.addEventListener('error', e => { if (!(window as any).viewer) { const s =
 const viewer = new Viewer($('view'), path => new Promise(res => { const id = ++nextId; waiting.set(id, res); vscode.postMessage({ type: 'readFile', id, path }); }));
 (window as any).viewer = viewer;
 Object.assign(viewer.layers, ui.layers);
-viewer.inertiaShape = ui.inertia; viewer.colorMode = ui.color as ColorMode; viewer.markerScale = ui.marker;
+viewer.inside = ui.inside; viewer.inertiaShape = ui.inertia; viewer.colorMode = ui.color as ColorMode; viewer.markerScale = ui.marker;
 
 let model: Model | undefined, selected: { kind: 'link' | 'joint'; name: string } | undefined;
 /** Kept per robot by the extension; never written to the robot's code. */
@@ -53,14 +53,61 @@ function zeroAll() { sweeping = undefined; viewer.resetJoints(); panel(); }
 function toggleCheck() { viewer.setChecking(!viewer.checking); if (viewer.checking) openTab('checks'); else panel(); toolbar(); }
 function startCompare() { since = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); viewer.setBefore(model); }
 function toggleCompare() { if (viewer.before) viewer.setBefore(); else { startCompare(); openTab('checks'); } panel(); toolbar(); }
-// Single keys, only while the preview itself is focused. Anything with Ctrl/Alt/Shift/Meta is left to VS Code.
-const KEYS: Record<string, () => void> = { f: () => viewer.fit(), z: zeroAll, p: togglePanel, c: toggleCheck, b: toggleCompare };
+
+// ---- hiding links ----
+/** Kept in place instead of redrawing the panel, so that closed branches of the tree stay closed. */
+let eyes: (() => void)[] = [];
+function hide(names: string[], on: boolean) { viewer.setHidden(names, on); footer(); eyes.forEach(f => f()); checkers.forEach(f => f()); }
+const showAll = () => hide([...viewer.hidden], false);
+const isHidden = (n: string) => viewer.hidden.has(n);
+/** The tick box in the tree: hiding a link takes the links after it along. Not stored: ticked again whenever the preview is opened. */
+let withChildren = true;
+function toggleLink(n: string) {
+  const on = !isHidden(n), all = withChildren ? viewer.branch(n) : [n], what = all.length > 1 ? `${n} and ${plural(all.length - 1, 'link')} after it: ` : `${n}: `;
+  hide(all, on); hint(what + (on ? 'hidden. H shows again, A shows all.' : 'visible.'));
+}
+function toggleChildren(n: string) {
+  const after = viewer.branch(n).slice(1), on = after.some(x => !isHidden(x));
+  if (!after.length) { hint(`${n} has no links after it.`); return; }
+  hide(after, on); hint(`${plural(after.length, 'link')} after ${n}: ${on ? 'hidden. E shows again, A shows all.' : 'visible.'}`);
+}
+function toggleOnly(n: string) {
+  const others = model!.links.map(l => l.name).filter(x => x !== n), only = !isHidden(n) && others.every(isHidden);
+  if (only) showAll(); else { showAll(); hide(others, true); }
+  hint(only ? 'All links are visible.' : `Only ${n} is visible. S or A shows all.`);
+}
+/** Runs f for the selected link, or the link that the selected joint moves. */
+const withLink = (f: (n: string) => void) => () => {
+  const n = selected?.kind === 'joint' ? model?.joints.find(j => j.name === selected!.name)?.child : selected?.name;
+  if (n && model?.links.some(l => l.name === n)) f(n); else hint('Select a link first: click it in the 3D view or in the tree.');
+};
+let hinting = 0;
+function hint(text: string) { if (error) return; const s = $('status'); s.className = ''; s.textContent = text; s.hidden = false; clearTimeout(hinting); hinting = window.setTimeout(status, 3000); }
+
+const VIEWS: [string, string, number[], string][] = [['Front', 'Look from +X', [1, 0, 0.001], 'x'], ['Side', 'Look from +Y', [0, 1, 0.001], 'y'], ['Top', 'Look from +Z', [-0.001, 0, 1], 'u']];
+const look = (d: number[]) => viewer.fit(new THREE.Vector3(...d).normalize());
+function saveImage() { if (viewer.mode === 'none') { hint('There is no picture to save.'); return; } viewer.draw(true); vscode.postMessage({ type: 'png', data: viewer.renderer.domElement.toDataURL('image/png') }); }
+function toggleInside() { ui.inside = !viewer.inside; save(); viewer.setInside(ui.inside); if (!viewer.checking) toggleCheck(); else openTab('checks'); }
+// Single keys, only while the preview itself is focused. Anything with Ctrl/Alt/Shift/Meta is left to VS Code. Nothing here changes the robot's code.
+const ACTIONS: [string, [string, string, () => void][]][] = [
+  ['Selected link', [['h', 'Hide or show it', withLink(toggleLink)], ['e', 'Keep it, hide or show the links after it', withLink(toggleChildren)], ['s', 'Show only this link', withLink(toggleOnly)], ['a', 'Show all links', () => { showAll(); hint('All links are visible.'); }], ['v', 'Zoom to it', withLink(n => viewer.fit(undefined, n))]]],
+  ['View', [['f', 'Fit the visible links in view', () => viewer.fit()], ...VIEWS.map(([t, title, d, k]) => [k, `${t} view: ${title.toLowerCase().replace('x', 'X').replace('y', 'Y').replace('z', 'Z')}`, () => look(d)] as [string, string, () => void]), ['g', 'Save image', saveImage], ['p', 'Side panel', togglePanel]]],
+  ['Tools', [['z', 'All joints to zero', zeroAll], ['c', 'Self-collision', toggleCheck], ['n', 'Self-collision inside links', toggleInside], ['b', 'Compare before and after', toggleCompare], ['d', 'Degrees or radians', () => { ui.deg = !ui.deg; save(); panel(); }]]],
+  ['Tabs', [['j', 'Joints', () => openTab('joints')], ['i', 'Inspect', () => openTab('inspect')], ['t', 'Tree', () => openTab('tree')], ['o', 'Pose', () => openTab('pose')], ['k', 'Checks', () => openTab('checks')], ['r', 'Robot', () => openTab('robot')]]],
+];
+const KEYS = new Map(ACTIONS.flatMap(([, list]) => list.map(([k, , f]) => [k, f] as const)));
+function toggleHelp() {
+  const old = document.getElementById('keys'); if (old) { old.remove(); return; }
+  const row = (k: string, t: string) => h('div', { className: 'key' }, h('kbd', {}, k.toUpperCase()), h('span', {}, t));
+  $('view').append(h('div', { id: 'keys', role: 'dialog', ariaLabel: 'Keys' }, h('div', { className: 'head' }, h('b', {}, 'Keys'), h('span', { className: 'dim' }, 'Click the preview first. ? or Esc closes this list.'), h('button', { className: 'mini', ariaLabel: 'Close', title: 'Close', onclick: toggleHelp }, '✕')),
+    h('div', { className: 'cols' }, ...ACTIONS.map(([t, list]) => h('div', {}, h('h4', {}, t), ...list.map(([k, text]) => row(k, text)))), h('div', {}, h('h4', {}, 'Show or hide'), ...LAYERS.map(([, t], i) => row(String(i + 1), t))))));
+}
 window.addEventListener('keydown', e => {
-  if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat) return;
+  if (e.ctrlKey || e.altKey || e.metaKey || (e.shiftKey && e.key !== '?') || e.repeat) return;
   const t = e.target as HTMLElement;
   if (t instanceof HTMLSelectElement || (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox')) return;
   const k = e.key.toLowerCase(), layer = /^[1-9]$/.test(k) ? LAYERS[+k - 1] : undefined;
-  if (layer) toggleLayer(layer[0]); else if (Object.hasOwn(KEYS, k)) KEYS[k](); else return;
+  if (layer) toggleLayer(layer[0]); else if (k === '?' || (k === 'escape' && document.getElementById('keys'))) toggleHelp(); else if (model && KEYS.has(k)) KEYS.get(k)!(); else return;
   e.preventDefault();
 });
 function tool(ic: Icon, name: string, title: string, on: () => void, state?: boolean, label = false) {
@@ -71,14 +118,14 @@ function toolbar() {
   const bar = $('bar'), focus = document.activeElement?.getAttribute('aria-label'); bar.textContent = '';
   bar.append(h('div', { className: 'group' }, ...LAYERS.map(([k, text, title, ic], i) => tool(ic, text, `${title} (${i + 1})`, () => toggleLayer(k), viewer.layers[k], true))), sep(),
     h('div', { className: 'group' }, tool('collide', 'Self-collision', 'Mark links whose collision shapes overlap (C)', toggleCheck, viewer.checking), tool('compare', 'Compare', 'Compare with the robot as it is now while you edit (B)', toggleCompare, !!viewer.before)), sep());
-  const views: [string, string, number[]][] = [['Front', 'Look from +X', [1, 0, 0.001]], ['Side', 'Look from +Y', [0, 1, 0.001]], ['Top', 'Look from +Z', [-0.001, 0, 1]]];
-  bar.append(h('div', { className: 'group' }, tool('fit', 'Fit', 'Fit the robot in view (F)', () => viewer.fit()), ...views.map(([t, title, d]) => h('button', { className: 'tool txt', title, ariaLabel: t, onclick: () => viewer.fit(new THREE.Vector3(...d).normalize()) }, t))), h('span', { className: 'gap' }));
+  bar.append(h('div', { className: 'group' }, tool('fit', 'Fit', 'Fit the visible links in view (F)', () => viewer.fit()), ...VIEWS.map(([t, title, d, k]) => h('button', { className: 'tool txt', title: `${title} (${k.toUpperCase()})`, ariaLabel: t, onclick: () => look(d) }, t))), h('span', { className: 'gap' }));
   if (viewer.layers.inertia) bar.append(select([['box', 'Inertia: box'], ['ellipsoid', 'Inertia: ellipsoid']], viewer.inertiaShape, 'Inertia shape', v => { viewer.inertiaShape = ui.inertia = v as any; save(); viewer.decorate(); viewer.applyLayers(); }));
   const modes: [string, string][] = [['none', 'Colour: normal'], ['mass', 'Colour: mass'], ['damping', 'Colour: joint damping'], ['friction', 'Colour: joint friction'], ['effort', 'Colour: max effort'], ['velocity', 'Colour: max velocity'], ['mu1', 'Colour: contact mu1'], ['mu2', 'Colour: contact mu2']];
   bar.append(select(modes, viewer.colorMode, 'Colour links by value', v => { viewer.colorMode = v as ColorMode; ui.color = v; save(); viewer.tint(); legend(); }));
   if (viewer.layers.com || viewer.layers.axes || viewer.layers.frames || viewer.layers.labels || viewer.layers.sensors)
     bar.append(h('input', { type: 'range', min: '0.2', max: '3', step: '0.1', value: String(viewer.markerScale), title: 'Marker size', ariaLabel: 'Marker size', className: 'small', oninput: (e: any) => { viewer.markerScale = ui.marker = +e.target.value; save(); viewer.decorate(); viewer.applyLayers(); } }));
-  bar.append(tool('camera', 'Save image', 'Save the 3D view as a PNG image', () => { viewer.draw(); vscode.postMessage({ type: 'png', data: viewer.renderer.domElement.toDataURL('image/png') }); }),
+  bar.append(tool('camera', 'Save image', 'Save the 3D view as a PNG image (G)', saveImage),
+    tool('keyboard', 'Keys', 'Show all keys (?)', toggleHelp),
     tool('panel', 'Panel', 'Show or hide the side panel (P)', togglePanel, ui.side));
   if (focus) bar.querySelector<HTMLElement>(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
 }
@@ -103,8 +150,11 @@ function footer() {
   f.append(item('Robot details', 'robot', model.name || 'Unnamed robot'), item('Problems in this robot', 'checks', icon('error'), String(e), icon('warning'), String(w)));
   const odds = model.links.filter(l => odd(l.name)).length;
   if (odds) f.append(item(`${plural(odds, 'link')}: inertia does not match mass and volume. Shown with a star in the tree.`, 'tree', star(), String(odds)));
-  if (viewer.checking) { const n = viewer.hits.length; const b = item('Self-collision', 'checks', icon(n ? 'collide' : 'check'), n ? plural(n, 'collision') : 'No collisions'); if (n) b.classList.add('alert'); f.append(b); }
+  if (viewer.checking) { const n = viewer.hits.length + viewer.innerHits.length; const b = item('Self-collision', 'checks', icon(n ? 'collide' : 'check'), n ? plural(n, 'collision') : 'No collisions'); if (n) b.classList.add('alert'); f.append(b); }
+  const gone = viewer.hiddenNow().length;
+  if (gone) f.append(h('button', { className: 'stat', title: 'Click to show all links (A)', onclick: showAll }, icon('hide'), `${gone} hidden`));
   if (viewer.before) f.append(item('Changes since comparing started', 'checks', icon('compare'), plural(changes(viewer.before, model).length, 'change')));
+  if (viewer.mode !== 'gpu') f.append(h('button', { className: 'stat', title: 'The graphics card cannot be used in this window. Click to try again.', onclick: tryGpu }, icon('warning'), viewer.mode === 'cpu' ? 'CPU drawing' : 'No 3D picture'));
   f.append(h('span', { className: 'gap' }));
   if (selected) f.append(h('span', { className: 'stat' }, selected.name));
   f.append(h('span', { className: 'stat' }, plural(model.links.length, 'link')), h('span', { className: 'stat' }, plural(model.joints.length, 'joint')), h('span', { className: 'stat' }, `${fmt(viewer.totals().mass, 3)} kg`), h('span', { className: 'stat dim', title: 'Version of this preview' }, `v${__VERSION__}`));
@@ -114,13 +164,13 @@ function footer() {
 const TABS: [string, string][] = [['joints', 'Joints'], ['inspect', 'Inspect'], ['tree', 'Tree'], ['pose', 'Pose'], ['checks', 'Checks'], ['robot', 'Robot']];
 function tabs() {
   const t = $('tabs'); t.textContent = '';
-  const bad = (model?.diags.filter(d => d.severity !== 'info').length ?? 0) + viewer.failed.length + (viewer.checking ? viewer.hits.length : 0);
+  const bad = (model?.diags.filter(d => d.severity !== 'info').length ?? 0) + viewer.failed.length + (viewer.checking ? viewer.hits.length + viewer.innerHits.length : 0);
   for (const [k, text] of TABS) t.append(h('button', { className: ui.tab === k ? 'on' : '', role: 'tab', ariaSelected: String(ui.tab === k), onclick: () => openTab(k) }, text, k === 'checks' && bad ? h('b', { className: 'badge' }, String(bad)) : undefined));
 }
 let syncers: (() => void)[] = [], checkers: (() => void)[] = [];
 let timer = 0;
 function panel() {
-  tabs(); footer(); syncers = []; checkers = [];
+  tabs(); footer(); syncers = []; checkers = []; eyes = [];
   const p = $('panel'), top = p.dataset.tab === ui.tab ? p.scrollTop : 0;
   p.dataset.tab = ui.tab; p.textContent = '';
   if (!model) return;
@@ -129,7 +179,7 @@ function panel() {
 }
 viewer.onChange = () => syncers.forEach(f => f());
 let lastHits = '';
-viewer.onCheck = () => { const k = viewer.hits.join(); if (k !== lastHits) { lastHits = k; tabs(); footer(); } checkers.forEach(f => f()); };
+viewer.onCheck = () => { const k = viewer.hits.join() + '/' + viewer.innerHits.map(h => h.a + h.b).join(); if (k !== lastHits) { lastHits = k; tabs(); footer(); } checkers.forEach(f => f()); };
 /** Collapsible section with a VS Code style header. */
 function section(title: string, count: string | number | undefined, ...kids: Kid[]) {
   const d = h('details', { className: 'section', open: !ui.closed.includes(title) }, h('summary', {}, h('span', {}, title), count !== undefined && h('span', { className: 'count' }, String(count))), h('div', { className: 'body' }, ...kids)) as HTMLDetailsElement;
@@ -276,11 +326,18 @@ function treeTab(p: HTMLElement, m: Model) {
   const is = (k: string, n: string) => selected?.kind === k && selected.name === n ? ' sel' : '';
   const node = (l: string, via?: Joint): HTMLElement => {
     const js = kids.get(l) ?? [];
-    const line = [h('button', { className: 'name' + is('link', l), onclick: (e: Event) => { e.preventDefault(); pickLink(l); } }, l), odd(l) && star(), via && h('button', { className: 'type' + is('joint', via.name), title: `Joint ${via.name}`, onclick: (e: Event) => { e.preventDefault(); pickJoint(via.name); } }, via.type)];
+    const eye = h('button', { className: 'mini eye', onclick: (e: Event) => { e.preventDefault(); toggleLink(l); } });
+    const name = h('button', { className: 'name' + is('link', l), onclick: (e: Event) => { e.preventDefault(); pickLink(l); } }, l);
+    const draw = () => { const off = isHidden(l), text = `${off ? 'Show' : 'Hide'} ${l}`; eye.replaceChildren(icon(off ? 'hide' : 'show')); eye.classList.toggle('off', off); name.classList.toggle('off', off); eye.title = `${text}${withChildren && viewer.branch(l).length > 1 ? ' and all links after it' : ''} (H)`; eye.ariaLabel = text; };
+    draw(); eyes.push(draw);
+    const line = [eye, name, odd(l) && star(), via && h('button', { className: 'type' + is('joint', via.name), title: `Joint ${via.name}`, onclick: (e: Event) => { e.preventDefault(); pickJoint(via.name); } }, via.type)];
     return js.length ? h('details', { open: true }, h('summary', {}, ...line), h('div', { className: 'in' }, ...js.map(j => node(j.child, j)))) : h('div', { className: 'leaf' }, ...line);
   };
   for (const l of m.links) if (!childs.has(l.name)) box.append(node(l.name));
-  p.append(box);
+  const all = h('button', { className: 'item add', onclick: showAll }), draw = () => { const n = viewer.hiddenNow().length; all.hidden = !n; all.replaceChildren(icon('show'), `Show all links (${n} hidden)`); };
+  draw(); eyes.push(draw);
+  const tick = h('label', { className: 'tick', title: 'For the eye and the H key' }, h('input', { type: 'checkbox', checked: withChildren, onchange: (e: any) => { withChildren = e.target.checked; eyes.forEach(f => f()); } }), ' Hide children too');
+  p.append(h('div', { className: 'treetop' }, tick), all, box);
 }
 function poseTab(p: HTMLElement, m: Model) {
   const names = m.links.map(l => l.name), parents = new Set(m.joints.map(j => j.parent));
@@ -307,12 +364,20 @@ function checksTab(p: HTMLElement, m: Model) {
   const draw = () => {
     box.textContent = '';
     if (!viewer.checking) { box.append(note('Marks links red when their collision shapes overlap while you move the joints.'), h('button', { className: 'primary', onclick: toggleCheck }, 'Check self-collision')); return; }
-    const none = m.links.filter(l => !l.collisions.length && l.visuals.length).length;
+    const none = m.links.filter(l => !l.collisions.length && l.visuals.length).length, link = (n: string) => h('a', { onclick: () => pickLink(n) }, isHidden(n) ? `${n} (hidden)` : n);
+    const ignore = (a: string, b: string) => act('hide', a === b ? `Ignore inside ${a}` : `Ignore ${a} and ${b}`, () => { store.ignored.push(pairKey(a, b)); viewer.ignored = new Set(store.ignored); persist(); viewer.queueCheck(); }, 'quiet');
+    const row = (a: string, b: string, ...kids: Kid[]) => h('div', { className: 'diag' }, icon('collide'), h('span', { className: 'grow' }, ...kids), ignore(a, b));
+    box.append(h('label', { className: 'tick' }, h('input', { type: 'checkbox', checked: viewer.inside, onchange: (e: any) => { ui.inside = e.target.checked; save(); viewer.setInside(ui.inside); } }), ' Also check inside links'));
     if (!m.links.some(l => l.collisions.length)) box.append(note('This robot has no collision shapes, so there is nothing to check.'));
-    else if (!viewer.hits.length) box.append(h('div', { className: 'diag' }, icon('check'), h('span', {}, 'No collisions in this pose')));
-    for (const [a, b] of viewer.hits) box.append(h('div', { className: 'diag' }, icon('collide'), h('span', { className: 'grow' }, h('a', { onclick: () => pickLink(a) }, a), ' and ', h('a', { onclick: () => pickLink(b) }, b)), act('hide', `Ignore ${a} and ${b}`, () => { store.ignored.push(pairKey(a, b)); viewer.ignored = new Set(store.ignored); persist(); viewer.queueCheck(); }, 'quiet')));
+    else if (!viewer.hits.length) box.append(h('div', { className: 'diag' }, icon('check'), h('span', {}, 'No collisions between links in this pose')));
+    for (const [a, b] of viewer.hits) box.append(row(a, b, link(a), ' and ', link(b)));
+    if (viewer.inside) {
+      box.append(note(viewer.innerHits.length ? 'Inside links (the same in every pose; shapes are numbered in code order):' : 'No overlap inside links.'));
+      for (const { a, b, shapes } of viewer.innerHits) box.append(a === b ? row(a, b, link(a), `: shapes ${shapes.map(([x, y]) => `${x + 1} and ${y + 1}`).join(', ')}`) : row(a, b, link(a), ' and ', link(b), ' (fixed together)'));
+    }
     if (store.ignored.length) box.append(h('button', { className: 'item add', onclick: () => { store.ignored = []; viewer.ignored = new Set(); persist(); viewer.queueCheck(); draw(); } }, icon('reset'), `Check ${plural(store.ignored.length, 'ignored pair')} again`));
-    box.append(note(`Links joined by one joint are not checked against each other.${none ? ` ${plural(none, 'visible link')} ${none === 1 ? 'has' : 'have'} no collision shape.` : ''}`));
+    if (viewer.atRest.length) box.append(note(`Overlap at the joint is normal, so where these already overlap with all joints at zero is not reported: ${viewer.atRest.map(x => x.join(' + ')).join(', ')}.`));
+    if (none) box.append(note(`${plural(none, 'visible link')} ${none === 1 ? 'has' : 'have'} no collision shape.`));
   };
   draw(); checkers.push(draw);
   p.append(section('Self-collision', undefined, box));
@@ -353,6 +418,10 @@ viewer.onPick = n => { if (n) pickLink(n); else { selected = undefined; viewer.s
 viewer.onLoaded = () => { status(); legend(); panel(); };
 
 let error: { message: string; src?: Src; ros?: boolean } | undefined;
+let cpuSeen = false;
+const again = () => h('a', { onclick: tryGpu }, 'Try GPU again');
+function tryGpu() { if (!viewer.useGpu()) hint('Still no graphics card in this window. Restarting VS Code may help.'); }
+viewer.onMode = () => { status(); footer(); };
 function status() {
   const s = $('status'); s.textContent = ''; s.className = '';
   if (error) {
@@ -361,6 +430,8 @@ function status() {
   } else if (viewer.pending) s.append('Loading meshes…');
   else if (viewer.failed.length) { s.className = 'warn'; s.append(icon('warning'), h('span', {}, `${plural(viewer.failed.length, 'mesh').replace('meshs', 'meshes')} could not be loaded. `, h('a', { onclick: () => openTab('checks') }, 'Show details'))); }
   else if (model?.note) s.append(icon('info'), h('span', {}, model.note));
+  else if (viewer.mode === 'none') { s.className = 'warn'; s.append(icon('warning'), h('span', {}, 'The 3D picture cannot be drawn: neither the graphics card nor the CPU works in this window. The tabs still work. ', again())); }
+  else if (viewer.mode === 'cpu' && !cpuSeen) s.append(icon('info'), h('span', {}, 'No graphics card: using CPU, slower. ', again()), h('button', { className: 'mini', title: 'Close', ariaLabel: 'Close', onclick: () => { cpuSeen = true; status(); } }, '✕'));
   s.hidden = !s.textContent;
 }
 
@@ -378,7 +449,8 @@ window.addEventListener('message', e => {
   else if (m.type === 'cursor' && model) {
     const { links, joints } = m as { links: string[]; joints: string[] };
     if (!links.length && !joints.length) return;
-    selected = links.length ? { kind: 'link', name: links[0] } : { kind: 'joint', name: joints[0] };
+    // The code of a macro stands for several links: keep the one that is selected.
+    if (!(selected && (selected.kind === 'link' ? links : joints).includes(selected.name))) selected = links.length ? { kind: 'link', name: links[0] } : { kind: 'joint', name: joints[0] };
     const kids = joints.map(n => model!.joints.find(j => j.name === n)?.child ?? '');
     viewer.select(undefined, [...links, ...kids]);
     if (ui.tab === 'inspect' || ui.tab === 'tree') panel(); else footer();

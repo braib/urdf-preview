@@ -7,6 +7,6 @@ export default async ({ page, send, settle, model, posts, log }) => {
   await send({ type: 'error', message: 'Cannot read the expression', ros: true }); await page.click('text=Try with ROS xacro');
   assert.equal(posts.pop().type, 'useRos');
   await send({ type: 'model', model: { ...model, note: 'Read with ROS xacro.' } }); await settle(); assert.match(await page.textContent('#status'), /Read with ROS xacro/);
-  await send({ type: 'model', model }); await settle(); assert.ok(await page.isHidden('#status'));
+  await send({ type: 'model', model }); await settle(); if (process.env.NOGPU) assert.match(await page.textContent('#status'), /using CPU/); else assert.ok(await page.isHidden('#status'));
   assert.ok(!log.some(x => /PAGEERROR|^error/.test(x)), log.join('\n')); console.log('status test passed');
 };

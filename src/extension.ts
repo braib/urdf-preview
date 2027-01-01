@@ -81,7 +81,7 @@ class Preview {
     this.subs.push(
       vscode.workspace.onDidChangeTextDocument(e => { if (e.contentChanges.length && this.files.has(e.document.uri.fsPath)) this.schedule(); }),
       vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('urdfPreview')) { this.index.reset(); this.schedule(); } }),
-      vscode.window.onDidChangeTextEditorSelection(e => { if (e.kind !== undefined && isRobot(e.textEditor.document)) this.cursor(e.textEditor); }),
+      vscode.window.onDidChangeTextEditorSelection(e => { if (e.kind !== undefined && isRobot(e.textEditor.document) && !this.ownMove(e)) this.cursor(e.textEditor); }),
     );
     this.panel.onDidDispose(() => {
       this.run++; clearTimeout(this.timer); this.subs.forEach(s => s.dispose()); this.watchers.forEach(s => s.dispose());
@@ -201,6 +201,12 @@ class Preview {
   }
   private post(m: any) { if (this.ready) this.panel.webview.postMessage(m); }
 
+  private revealed = '';
+  /** Clicking a link moves the cursor to its code. That must not select another link made by the same macro. */
+  private ownMove(e: vscode.TextEditorSelectionChangeEvent) {
+    const K = vscode.TextEditorSelectionChangeKind, p = e.selections[0].active;
+    return e.kind !== K.Mouse && e.kind !== K.Keyboard && this.revealed === `${e.textEditor.document.uri.fsPath}:${p.line}:${p.character}`;
+  }
   /** Highlight whatever the cursor is in: directly, or through the macro call that made it. */
   private cursor(ed: vscode.TextEditor) {
     if (!this.model) return;
@@ -229,6 +235,7 @@ class Preview {
         const s: Src = m.src, pos = new vscode.Position(Math.max(0, s.line - 1), 0);
         const shown = vscode.window.visibleTextEditors.find(e => e.document.uri.fsPath === s.file);
         const ed = await vscode.window.showTextDocument(vscode.Uri.file(s.file), { viewColumn: shown?.viewColumn ?? this.column ?? vscode.ViewColumn.One, preserveFocus: true });
+        this.revealed = `${s.file}:${pos.line}:${pos.character}`;
         ed.selection = new vscode.Selection(pos, pos);
         ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
         break;

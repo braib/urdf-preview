@@ -8,6 +8,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js';
 import { MeshBVH } from 'three-mesh-bvh';
+import { SoftRenderer } from './soft';
 import { combine, inertiaOf, meshSolid, mismatch, primitiveSolid, Solid, Tensor, TOLERANCE, transform } from '../inertia';
 import type { Geom, Inertial, Joint, Link, Mat, Model, Pose, Shape } from '../urdf';
 
@@ -29,7 +30,14 @@ const normalize = (p: string) => { const o: string[] = []; for (const s of p.spl
 export class Viewer {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(45, 1, 0.001, 1000);
-  renderer: THREE.WebGLRenderer;
+  /** What draws the 3D view: the graphics card, this computer's processor, or nothing if neither works. */
+  mode: 'gpu' | 'cpu' | 'none' = 'none';
+  onMode: () => void = () => {};
+  renderer: { domElement: HTMLCanvasElement } = { domElement: document.createElement('canvas') };
+  gpu?: THREE.WebGLRenderer;
+  soft?: SoftRenderer;
+  /** Holds the canvas and gets the mouse events, so that the canvas can be exchanged. */
+  private surface = document.createElement('div');
   controls: OrbitControls;
   robot = new THREE.Group();
   layers: Record<Layer, boolean> = { visual: true, collision: false, com: false, inertia: false, frames: false, axes: false, labels: false, sensors: false, grid: true };
@@ -52,6 +60,14 @@ export class Viewer {
   checking = false;
   ignored = new Set<string>();
   hits: [string, string][] = [];
+  /** Links that are not drawn. Only the view changes: masses and the collision check still count them. */
+  hidden = new Set<string>();
+  /** Also check the shapes of one link, and of links fixed together, against each other. */
+  inside = false;
+  innerHits: InnerHit[] = [];
+  /** Links joined by a joint whose shapes already overlap with all joints at zero: that overlap is not reported. */
+  atRest: [string, string][] = [];
+  private rest?: { skip: Set<string>; inner?: InnerHit[] };
   checkMs = 0;
   onCheck: () => void = () => {};
   /** The robot as it was when comparing started. */
@@ -71,42 +87,66 @@ export class Viewer {
   private total = new THREE.Group();
 
   constructor(public host: HTMLElement, private read: ReadFile) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    host.appendChild(this.renderer.domElement);
+    this.surface.className = 'surface'; host.appendChild(this.surface);
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(1.5, -1.5, 1);
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls = new OrbitControls(this.camera, this.surface);
     this.controls.addEventListener('change', () => this.touch());
-    const pm = new THREE.PMREMGenerator(this.renderer); this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; this.scene.environmentIntensity = 0.55; pm.dispose();
-    this.gizmo = new ViewHelper(this.camera, this.renderer.domElement); this.gizmo.setLabels('X', 'Y', 'Z');
+    this.gizmo = new ViewHelper(this.camera, this.surface); this.gizmo.setLabels('X', 'Y', 'Z');
     const sun = new THREE.DirectionalLight(0xffffff, 1.25); sun.position.set(2, -3, 5);
     const back = new THREE.DirectionalLight(0xffffff, 0.5); back.position.set(-3, 2, 1);
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x777788, 0.35), sun, back, this.robot, this.ghost, this.grid, this.total);
+    if (!this.useGpu()) this.useCpu();
     new ResizeObserver(() => this.resize()).observe(host);
     this.resize();
     let down: [number, number] | undefined;
-    const el = this.renderer.domElement;
+    const el = this.surface;
     el.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
     el.addEventListener('pointerup', e => { if (down && e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4) this.pick(e); down = undefined; });
-    const loop = () => { requestAnimationFrame(loop); if (this.dirty) { this.dirty = false; this.draw(); } };
+    const loop = () => { requestAnimationFrame(loop); if (this.dirty) { this.dirty = false; this.draw(); } else this.guard(() => this.soft?.refine(12)); };
     loop();
   }
   touch() { this.dirty = true; }
-  draw() {
-    this.renderer.render(this.scene, this.camera);
-    this.renderer.autoClear = false; this.gizmo.render(this.renderer); this.renderer.autoClear = true;
+  /** Tries the graphics card. If there is none, everything stays as it is. */
+  useGpu(): boolean {
+    let r: THREE.WebGLRenderer;
+    try { r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }); } catch { return false; }
+    r.setPixelRatio(Math.min(devicePixelRatio, 2));
+    const light = () => { const pm = new THREE.PMREMGenerator(r); this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; this.scene.environmentIntensity = 0.55; pm.dispose(); };
+    // After a driver crash the browser often gives the card back at once. If not, go on without it.
+    let timer = 0;
+    r.domElement.addEventListener('webglcontextlost', () => { if (this.gpu === r) timer = window.setTimeout(() => { if (this.gpu === r) this.useCpu(); }, 1500); });
+    r.domElement.addEventListener('webglcontextrestored', () => { clearTimeout(timer); if (this.gpu === r) { light(); this.touch(); } });
+    light(); this.swap('gpu', r, r); return true;
+  }
+  useCpu() {
+    try { const s = new SoftRenderer(); this.swap('cpu', s, undefined, s); }
+    catch { this.swap('none', { domElement: document.createElement('canvas') }); }
+  }
+  private swap(mode: Viewer['mode'], r: { domElement: HTMLCanvasElement }, gpu?: THREE.WebGLRenderer, soft?: SoftRenderer) {
+    const old = this.gpu;
+    this.mode = mode; this.renderer = r; this.gpu = gpu; this.soft = soft;
+    this.surface.replaceChildren(r.domElement); old?.dispose(); this.resize(); this.onMode();
+  }
+  /** An error while drawing must not stop the rest of the preview. */
+  private guard(f: () => void) { try { f(); } catch (e) { console.warn('CPU drawing failed', e); this.swap('none', { domElement: document.createElement('canvas') }); } }
+  /** With `full`, the CPU also draws all details before this returns. */
+  draw(full = false) {
+    if (this.gpu) {
+      this.gpu.render(this.scene, this.camera);
+      this.gpu.autoClear = false; this.gizmo.render(this.gpu); this.gpu.autoClear = true;
+    } else if (this.soft) this.guard(() => { if (!this.soft!.quick(this.scene, this.camera)) this.touch(); if (full) this.soft!.finish(); });
   }
   resize() {
     const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
-    this.renderer.setSize(w, h);
+    (this.gpu ?? this.soft)?.setSize(w, h);
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.touch();
   }
 
   setModel(m: Model) {
     const gen = ++this.gen;
     this.free(this.robot);
-    this.model = m; this.links.clear(); this.joints.clear(); this.failed = [];
+    this.model = m; this.links.clear(); this.joints.clear(); this.failed = []; this.rest = undefined; this.hits = []; this.innerHits = []; this.atRest = [];
     for (const l of m.links) {
       const mk = () => new THREE.Group();
       const n: LinkNode = { l, g: mk(), meshes: [], layers: { visual: mk(), collision: mk(), com: mk(), inertia: mk(), frames: mk(), labels: mk(), sensors: mk() } };
@@ -125,7 +165,7 @@ export class Viewer {
     const jobs: Promise<void>[] = [];
     for (const n of this.links.values()) {
       for (const s of n.l.visuals) jobs.push(this.shape(n, s, 'visual', gen));
-      for (const s of n.l.collisions) jobs.push(this.shape(n, s, 'collision', gen));
+      n.l.collisions.forEach((s, i) => jobs.push(this.shape(n, s, 'collision', gen, i)));
     }
     this.pending = jobs.length;
     // Keep joint positions across edits, but never outside of the new limits.
@@ -155,7 +195,7 @@ export class Viewer {
   }
 
   // ---- shapes and meshes ----
-  private async shape(n: LinkNode, s: Shape, layer: 'visual' | 'collision', gen: number) {
+  private async shape(n: LinkNode, s: Shape, layer: 'visual' | 'collision', gen: number, index = 0) {
     let o: THREE.Object3D | undefined, own = false;
     const g = s.geom;
     if (g.type === 'mesh') {
@@ -180,7 +220,7 @@ export class Viewer {
         ? new THREE.MeshStandardMaterial({ color: 0xff9f1c, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide })
         : new THREE.MeshStandardMaterial({ color: c ? srgb(c) : tex ? 0xffffff : 0xb8bcc4, map: tex, transparent: !!c && c[3] < 1, opacity: c ? c[3] : 1, roughness: 0.65, metalness: 0.1, side: THREE.DoubleSide });
       m.material = own && layer === 'visual' ? (Array.isArray(m.material) ? m.material.map(y => y.clone()) : m.material.clone()) : fresh();
-      m.userData = { link: n.l.name, layer, mats: [m.material].flat().map((y: any) => ({ color: y.color?.clone(), map: y.map ?? null, emissive: y.emissive?.clone(), vc: y.vertexColors })) };
+      m.userData = { link: n.l.name, layer, index, mats: [m.material].flat().map((y: any) => ({ color: y.color?.clone(), map: y.map ?? null, emissive: y.emissive?.clone(), vc: y.vertexColors })) };
       n.meshes.push(m);
     });
     const p = new THREE.Group(); setPose(p, s.origin); p.add(o);
@@ -305,48 +345,92 @@ export class Viewer {
     this.ghost.updateMatrixWorld(true);
     for (const [n, x] of this.ghostLinks) {
       const now = this.links.get(n), a = x.g.matrixWorld.elements, b = now?.g.matrixWorld.elements;
-      x.shapes.visible = !now || x.sig !== looks(now.l) || a.some((v, i) => Math.abs(v - b![i]) > 1e-6);
+      x.shapes.visible = !this.hidden.has(n) && (!now || x.sig !== looks(now.l) || a.some((v, i) => Math.abs(v - b![i]) > 1e-6));
       if (x.shapes.visible) this.ghostShown.push(n);
     }
   }
 
   // ---- self-collision ----
-  setChecking(on: boolean) { this.checking = on; this.hits = []; if (on) this.queueCheck(); this.tint(); this.onCheck(); }
+  setChecking(on: boolean) { this.checking = on; this.hits = []; this.innerHits = []; if (on) this.queueCheck(); this.tint(); this.onCheck(); }
   queueCheck() {
     if (!this.checking || this.checkQueued) return;
     this.checkQueued = true;
     requestAnimationFrame(() => { this.checkQueued = false; if (this.checking) { this.check(); this.tint(); this.onCheck(); } });
   }
-  check() {
-    const t = performance.now(), m = this.model;
-    this.hits = [];
-    if (!m) return;
-    // Links joined by fixed joints act as one body; a body never collides with itself or its direct neighbour.
-    const up = new Map<string, string>(), body = (n: string): string => { let x = n; while (up.has(x)) x = up.get(x)!; return x; };
-    for (const j of m.joints) if (j.type === 'fixed') up.set(j.child, j.parent);
-    const near = new Set(m.joints.filter(j => j.type !== 'fixed').map(j => pairKey(body(j.parent), body(j.child))));
+  setInside(on: boolean) { this.inside = on; this.queueCheck(); }
+  /** Links joined by fixed joints act as one body. */
+  private bodies() {
+    const up = new Map<string, string>();
+    for (const j of this.model!.joints) if (j.type === 'fixed') up.set(j.child, j.parent);
+    return (n: string) => { let x = n; while (up.has(x)) x = up.get(x)!; return x; };
+  }
+  private parts(): Part[] {
+    const body = this.bodies();
     this.robot.updateMatrixWorld(true);
-    const parts = [...this.links.values()].flatMap(n => n.meshes.filter(x => x.userData.layer === 'collision' && x.geometry.attributes.position?.count).map(x => {
+    return [...this.links.values()].flatMap(n => n.meshes.filter(x => x.userData.layer === 'collision' && x.geometry.attributes.position?.count).map(x => {
       if (!x.geometry.boundingBox) x.geometry.computeBoundingBox();
-      return { link: n.l.name, body: body(n.l.name), x, box: x.geometry.boundingBox!.clone().applyMatrix4(x.matrixWorld) };
+      return { link: n.l.name, index: x.userData.index as number, body: body(n.l.name), x, box: x.geometry.boundingBox!.clone().applyMatrix4(x.matrixWorld) };
     }));
-    const done = new Set<string>();
+  }
+  private joined() {
+    const body = this.bodies();
+    return new Set(this.model!.joints.filter(j => j.type !== 'fixed').map(j => pairKey(body(j.parent), body(j.child))));
+  }
+  /** Neighbours overlap at their joint by design. What overlaps with all joints at zero is that design; anything else is a collision. */
+  private findRest(near: Set<string>) {
+    const skip = new Set<string>(), seen = new Map<string, [string, string]>();
+    for (const { j, motion } of this.joints.values()) moveJoint(motion, j, this.restValue(j), dofs(j).map(() => this.home(j)));
+    const parts = this.parts();
+    for (const { j, motion } of this.joints.values()) moveJoint(motion, j, this.value(j.name), this.q.get(j.name) ?? []);
     for (let i = 0; i < parts.length; i++) for (let k = i + 1; k < parts.length; k++) {
       const a = parts[i], b = parts[k];
-      if (a.body === b.body || !a.box.intersectsBox(b.box) || near.has(pairKey(a.body, b.body))) continue;
+      if (a.body === b.body || !near.has(pairKey(a.body, b.body)) || !a.box.intersectsBox(b.box) || !overlaps(a.x, b.x)) continue;
+      skip.add(partKey(a, b)); seen.set(pairKey(a.link, b.link), [a.link, b.link]);
+    }
+    this.atRest = [...seen.values()];
+    this.robot.updateMatrixWorld(true);
+    return { skip, inner: undefined as InnerHit[] | undefined };
+  }
+  private restValue(j: Joint, depth = 0): number {
+    const of = j.mimic && depth < 50 ? this.joints.get(j.mimic.joint)?.j : undefined;
+    return of ? this.restValue(of, depth + 1) * j.mimic!.multiplier + j.mimic!.offset : this.home(j);
+  }
+  /** Shapes that never move relative to each other, so this is done once per robot. */
+  private findInner(): InnerHit[] {
+    const parts = this.parts(), found = new Map<string, InnerHit>();
+    for (let i = 0; i < parts.length; i++) for (let k = i + 1; k < parts.length; k++) {
+      const a = parts[i], b = parts[k];
+      // One mesh file can hold several pieces; together they are one shape.
+      if (a.body !== b.body || (a.link === b.link && a.index === b.index) || !a.box.intersectsBox(b.box)) continue;
+      const key = pairKey(a.link, b.link), h = found.get(key) ?? { a: a.link, b: b.link, shapes: [] };
+      if (h.shapes.some(s => s[0] === a.index && s[1] === b.index) || !overlaps(a.x, b.x)) continue;
+      h.shapes.push([a.index, b.index]); found.set(key, h);
+    }
+    return [...found.values()];
+  }
+  check() {
+    const t = performance.now(), m = this.model;
+    this.hits = []; this.innerHits = [];
+    if (!m || this.pending) return; // checked again when all shapes are loaded
+    const near = this.joined(), rest = this.rest ??= this.findRest(near), parts = this.parts(), done = new Set<string>();
+    for (let i = 0; i < parts.length; i++) for (let k = i + 1; k < parts.length; k++) {
+      const a = parts[i], b = parts[k];
+      if (a.body === b.body || !a.box.intersectsBox(b.box)) continue;
       const key = pairKey(a.link, b.link);
-      if (done.has(key) || this.ignored.has(key) || !overlaps(a.x, b.x)) continue;
+      if (done.has(key) || this.ignored.has(key) || (near.has(pairKey(a.body, b.body)) && rest.skip.has(partKey(a, b))) || !overlaps(a.x, b.x)) continue;
       done.add(key); this.hits.push([a.link, b.link]);
     }
+    if (this.inside) this.innerHits = (rest.inner ??= this.findInner()).filter(h => !this.ignored.has(pairKey(h.a, h.b)));
     this.checkMs = performance.now() - t;
   }
 
   // ---- overlays ----
-  bounds(): THREE.Box3 {
+  bounds(only?: Set<string>): THREE.Box3 {
+    const nodes = [...this.links.values()].filter(n => !only || only.has(n.l.name));
     const b = new THREE.Box3();
     this.robot.updateMatrixWorld(true);
-    for (const n of this.links.values()) for (const m of n.meshes) if (m.userData.layer === 'visual') b.expandByObject(m);
-    if (b.isEmpty()) for (const n of this.links.values()) { for (const m of n.meshes) b.expandByObject(m); b.expandByPoint(n.g.getWorldPosition(new THREE.Vector3())); }
+    for (const n of nodes) for (const m of n.meshes) if (m.userData.layer === 'visual') b.expandByObject(m);
+    if (b.isEmpty()) for (const n of nodes) { for (const m of n.meshes) b.expandByObject(m); b.expandByPoint(n.g.getWorldPosition(new THREE.Vector3())); }
     return b;
   }
   measure() {
@@ -447,10 +531,20 @@ export class Viewer {
     this.touch();
   }
   applyLayers() {
-    for (const n of this.links.values()) for (const [k, g] of Object.entries(n.layers)) g.visible = this.layers[k as Layer];
-    for (const n of this.joints.values()) n.marker.visible = this.layers.axes;
+    for (const n of this.links.values()) for (const [k, g] of Object.entries(n.layers)) g.visible = this.layers[k as Layer] && !this.hidden.has(n.l.name);
+    for (const n of this.joints.values()) n.marker.visible = this.layers.axes && !this.hidden.has(n.j.child);
     this.grid.visible = this.layers.grid;
-    this.updateTotal(); this.touch();
+    this.updateGhost(); this.updateTotal(); this.touch();
+  }
+
+  /** Hides or shows links; the links attached to them are not affected. */
+  setHidden(names: string[], hide: boolean) { for (const n of names) if (hide) this.hidden.add(n); else this.hidden.delete(n); this.applyLayers(); }
+  hiddenNow() { return [...this.hidden].filter(n => this.links.has(n)); }
+  /** A link and everything attached after it. */
+  branch(link: string): string[] {
+    const out = new Set([link]);
+    for (const l of out) for (const j of this.model?.joints ?? []) if (j.parent === l) out.add(j.child);
+    return [...out];
   }
 
   // ---- colour and selection ----
@@ -471,17 +565,18 @@ export class Viewer {
   }
   tint() {
     const r = this.range(), hit = new Set(this.checking ? this.hits.flat() : []);
+    const inner = new Set(this.checking ? this.innerHits.flatMap(h => h.shapes.flatMap(([x, y]) => [`${h.a}#${x}`, `${h.b}#${y}`])) : []);
     for (const n of this.links.values()) {
       const v = this.metric(n.l.name), hot = this.selected === n.l.name || this.highlighted.has(n.l.name);
       for (const m of n.meshes) {
+        const bad = hit.has(n.l.name) || (m.userData.layer === 'collision' && inner.has(`${n.l.name}#${m.userData.index}`));
         const mats = [m.material].flat() as any[];
         mats.forEach((x, i) => {
           const o = m.userData.mats[i];
           const on = this.colorMode !== 'none' && m.userData.layer === 'visual';
           if (x.color && o.color) x.color.copy(on ? (v === undefined || !r ? new THREE.Color(0x5b5f66) : ramp(r[1] > r[0] ? (v - r[0]) / (r[1] - r[0]) : 0.5)) : o.color);
-          const map = on || hit.has(n.l.name) ? null : o.map, vc = on ? false : o.vc;
+          const map = on || bad ? null : o.map, vc = on ? false : o.vc;
           if (x.map !== map || x.vertexColors !== vc) { x.map = map; x.vertexColors = vc; x.needsUpdate = true; }
-          const bad = hit.has(n.l.name);
           if (bad && x.color) x.color.set(0xe5342b);
           if (x.emissive && o.emissive) { if (hot && !bad && x.color) { x.color.lerp(new THREE.Color(0x2f7fe8), 0.65); x.emissive.set(0x0a2a5c); } else if (hot) x.emissive.set(0x5a1030); else x.emissive.copy(o.emissive); }
         });
@@ -491,18 +586,19 @@ export class Viewer {
   }
   select(link?: string, others: string[] = []) { this.selected = link; this.highlighted = new Set(others); this.tint(); }
   private pick(e: PointerEvent) {
-    const b = this.renderer.domElement.getBoundingClientRect();
+    const b = this.surface.getBoundingClientRect();
     const rc = new THREE.Raycaster();
     rc.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), this.camera);
     const layer = this.layers.visual ? 'visual' : 'collision';
     if (!this.layers[layer]) return;
-    const hit = rc.intersectObjects([...this.links.values()].flatMap(n => n.meshes.filter(m => m.userData.layer === layer)), false)[0];
+    const hit = rc.intersectObjects([...this.links.values()].flatMap(n => this.hidden.has(n.l.name) ? [] : n.meshes.filter(m => m.userData.layer === layer)), false)[0];
     this.onPick(hit?.object.userData.link);
   }
-  fit(dir?: THREE.Vector3) {
-    const b = this.bounds();
+  /** Fits the visible links, or one link, in view. */
+  fit(dir?: THREE.Vector3, link?: string) {
+    const b = this.bounds(new Set(link ? [link] : [...this.links.keys()].filter(n => !this.hidden.has(n))));
     if (b.isEmpty()) return;
-    const s = b.getBoundingSphere(new THREE.Sphere()), r = Math.max(s.radius, 1e-4);
+    const s = b.getBoundingSphere(new THREE.Sphere()), r = Math.max(s.radius, link ? this.size * 0.02 : 1e-4);
     const d = dir ?? this.camera.position.clone().sub(this.controls.target).normalize();
     const half = THREE.MathUtils.degToRad(this.camera.fov / 2), dist = r / Math.sin(Math.min(half, Math.atan(Math.tan(half) * this.camera.aspect))) * 1.05;
     this.controls.target.copy(s.center);
@@ -521,6 +617,10 @@ export class Viewer {
 }
 
 export interface InertiaCheck { why?: string; want?: Tensor; volume?: number; diff?: number; bad?: boolean; comOff?: number; shapes?: number }
+/** Shapes (numbered from 0 in their link) that overlap although they cannot move relative to each other. */
+export interface InnerHit { a: string; b: string; shapes: [number, number][] }
+interface Part { link: string; index: number; body: string; x: THREE.Mesh; box: THREE.Box3 }
+const partKey = (a: Part, b: Part) => pairKey(`${a.link}#${a.index}`, `${b.link}#${b.index}`);
 export const pairKey = (a: string, b: string) => a < b ? `${a}|${b}` : `${b}|${a}`;
 const looks = (l: Link) => JSON.stringify(l.visuals.map(v => [v.origin, v.geom, v.mat?.color, v.mat?.texture]));
 function moveJoint(motion: THREE.Object3D, j: Joint, v: number, q: number[]) {
@@ -538,7 +638,10 @@ const trees = new WeakMap<THREE.BufferGeometry, MeshBVH>();
 const tree = (g: THREE.BufferGeometry) => { let t = trees.get(g); if (!t) trees.set(g, t = new MeshBVH(g, { indirect: true })); return t; };
 export function overlaps(a: THREE.Mesh, b: THREE.Mesh): boolean {
   tree(b.geometry);
-  const toA = a.matrixWorld.clone().invert().multiply(b.matrixWorld);
+  // Shapes that only touch, such as a magnet flush on a foot, do not collide: b is made 0.01 mm smaller on each side.
+  const box = b.geometry.boundingBox!, mid = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()).multiply(new THREE.Vector3().setFromMatrixScale(b.matrixWorld));
+  const less = (v: number) => v > 1e-3 ? 1 - 2e-5 / v : 1, small = new THREE.Matrix4().makeTranslation(mid).scale(new THREE.Vector3(less(size.x), less(size.y), less(size.z))).multiply(new THREE.Matrix4().makeTranslation(mid.clone().negate()));
+  const toA = a.matrixWorld.clone().invert().multiply(b.matrixWorld).multiply(small);
   if (tree(a.geometry).intersectsGeometry(b.geometry, toA)) return true;
   // The surfaces do not touch, but one shape may sit completely inside the other.
   const inside = (o: THREE.Mesh, i: THREE.Mesh, m: THREE.Matrix4) => {
@@ -627,7 +730,8 @@ function sensorMesh(s: { type: string; name: string; hfov?: number; aspect?: num
   const l = label(s.name, u * 0.45, '#20d3a8'); l.position.z = -u * 0.5; g.add(l); return g;
 }
 function label(text: string, h: number, color = '#ffffff') {
-  const c = document.createElement('canvas'), x = c.getContext('2d')!, f = '500 40px system-ui, sans-serif';
+  const c = document.createElement('canvas'), x = c.getContext('2d'), f = '500 40px system-ui, sans-serif';
+  if (!x) return new THREE.Sprite();
   x.font = f; const w = x.measureText(text).width + 24; c.width = w; c.height = 56;
   x.font = f; x.fillStyle = 'rgba(20,22,28,.75)'; x.beginPath(); x.roundRect(0, 0, w, 56, 10); x.fill();
   x.fillStyle = color; x.textBaseline = 'middle'; x.fillText(text, 12, 29);

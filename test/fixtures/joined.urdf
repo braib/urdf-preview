@@ -1,0 +1,14 @@
+<robot name="joined">
+  <!-- base and arm overlap at the hinge by design; the arm tip can still swing into the wall of base -->
+  <link name="base">
+    <collision><geometry><box size="0.4 0.4 0.4"/></geometry></collision>
+    <collision><origin xyz="0.8 0 0"/><geometry><box size="0.1 0.4 0.4"/></geometry></collision>
+    <collision><origin xyz="0 0 0.15"/><geometry><box size="0.1 0.1 0.2"/></geometry></collision>
+  </link>
+  <link name="arm"><collision><origin xyz="0 0 0.5"/><geometry><box size="0.1 0.1 1"/></geometry></collision></link>
+  <link name="flush"><collision><geometry><box size="0.2 0.2 0.2"/></geometry></collision></link>
+  <link name="sunk"><collision><geometry><box size="0.2 0.2 0.2"/></geometry></collision></link>
+  <joint name="hinge" type="revolute"><parent link="base"/><child link="arm"/><origin xyz="0 0 0.1"/><axis xyz="0 1 0"/><limit lower="-2" upper="2" effort="1" velocity="1"/></joint>
+  <joint name="f1" type="fixed"><parent link="base"/><child link="flush"/><origin xyz="0 0 -0.3"/></joint>
+  <joint name="f2" type="fixed"><parent link="base"/><child link="sunk"/><origin xyz="0 0.25 0"/></joint>
+</robot>

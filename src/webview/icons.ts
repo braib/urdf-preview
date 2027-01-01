@@ -23,8 +23,10 @@ import shuffle from 'lucide-static/icons/shuffle.svg';
 import plus from 'lucide-static/icons/plus.svg';
 import trash from 'lucide-static/icons/trash-2.svg';
 import check from 'lucide-static/icons/check.svg';
+import show from 'lucide-static/icons/eye.svg';
+import keyboard from 'lucide-static/icons/keyboard.svg';
 import hide from 'lucide-static/icons/eye-off.svg';
-const all = { cuboid, shield, scale, weight, rotate, axis, tag, radar, grid, fit, camera, panel, compare, collide, error, warning, info, play, stop, reset, shuffle, plus, trash, check, hide };
+const all = { cuboid, shield, scale, weight, rotate, axis, tag, radar, grid, fit, camera, panel, compare, collide, error, warning, info, play, stop, reset, shuffle, plus, trash, check, hide, show, keyboard };
 export type Icon = keyof typeof all;
 export function icon(n: Icon): HTMLElement {
   const s = document.createElement('span');
